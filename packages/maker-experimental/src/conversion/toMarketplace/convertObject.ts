@@ -46,6 +46,7 @@ import {
   OntologyEntityTypeEnum,
   resolveBaseDatasource,
   resolveDerivedPropertyLinks,
+  splitDatasetProperties,
   withoutNamespace,
 } from "@osdk/maker";
 import invariant from "tiny-invariant";
@@ -56,6 +57,7 @@ import { buildDatasource } from "./convertActionHelpers.js";
 import {
   convertDatasourceDefinition,
   convertDatasourceForEdge,
+  convertDatasetV2,
 } from "./convertDatasourceDefinition.js";
 import { interfacePropertyWireRid } from "./convertInterfacePropertyType.js";
 import { convertObjectPropertyType } from "./convertObjectPropertyType.js";
@@ -201,13 +203,17 @@ export function convertObject(
       : undefined;
 
   const baseDatasource = resolveBaseDatasource(objectType.datasources);
+  const datasetProperties = splitDatasetProperties(
+    objectType,
+    (objectType.properties ?? []).filter(
+      (prop) => !derivedPropertyNames.includes(prop.apiName),
+    ),
+  );
   const objectDatasource = buildDatasource(
     objectType.apiName,
     convertDatasourceDefinition(
       objectType,
-      (objectType.properties ?? []).filter(
-        (prop) => !derivedPropertyNames.includes(prop.apiName),
-      ),
+      datasetProperties.base,
       ridGenerator,
       baseDatasource,
     ),
@@ -215,6 +221,14 @@ export function convertObject(
     classificationInputGroup,
     mandatoryInputGroup,
     baseDatasource.markingConstraints,
+  );
+  const supplementalDatasources = datasetProperties.supplemental.map(
+    ({ datasourceName, properties }) =>
+      buildDatasource(
+        datasourceName,
+        convertDatasetV2(objectType, datasourceName, properties, ridGenerator),
+        ridGenerator,
+      ),
   );
   const editsResolutionStrategies: EditsResolutionStrategies = {
     strategies: {},
@@ -396,13 +410,17 @@ export function convertObject(
       ...propertyDatasources,
       ...derivedDatasources,
       objectDatasource,
+      ...supplementalDatasources,
     ],
     // Property and derived datasources already work on edge.
     ...(packageForEdge
       ? {
           mappedEdgeOnlyDatasources: [
-            convertDatasourceForEdge(objectDatasource, objectType.apiName),
-          ],
+            objectDatasource,
+            ...supplementalDatasources,
+          ].map((datasource) =>
+            convertDatasourceForEdge(datasource, objectType.apiName),
+          ),
         }
       : {}),
     entityMetadata: buildEntityMetadata(

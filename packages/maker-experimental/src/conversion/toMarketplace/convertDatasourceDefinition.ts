@@ -153,12 +153,6 @@ export function convertDatasourceDefinition(
       };
 
     case "dataset": {
-      // Use generateLocator for dataset datasources
-      const datasetLocator = ridGenerator.generateDatasetLocator(
-        objectType.apiName,
-        getColumnNames(properties),
-      );
-
       if (
         objectType.properties?.some(
           (prop) =>
@@ -167,6 +161,10 @@ export function convertDatasourceDefinition(
         baseDatasource.objectSecurityPolicy ||
         baseDatasource.propertySecurityGroups
       ) {
+        const datasetLocator = ridGenerator.generateDatasetLocator(
+          objectType.apiName,
+          getColumnNames(properties),
+        );
         return {
           type: "datasetV3",
           datasetV3: {
@@ -187,18 +185,12 @@ export function convertDatasourceDefinition(
           },
         };
       }
-      return {
-        type: "datasetV2",
-        datasetV2: {
-          datasetRid: datasetLocator.rid,
-          branchId: datasetLocator.branchId,
-          propertyMapping: buildPropertyMapping(
-            properties,
-            objectType.apiName,
-            ridGenerator,
-          ),
-        },
-      };
+      return convertDatasetV2(
+        objectType,
+        objectType.apiName,
+        properties,
+        ridGenerator,
+      );
     }
 
     default: {
@@ -208,6 +200,30 @@ export function convertDatasourceDefinition(
       );
     }
   }
+}
+
+export function convertDatasetV2(
+  objectType: ObjectType,
+  datasetName: string,
+  properties: ObjectPropertyType[],
+  ridGenerator: OntologyRidGenerator,
+): ObjectTypeDatasourceDefinition {
+  const datasetLocator = ridGenerator.generateDatasetLocator(
+    datasetName,
+    new Set(properties.map((prop) => prop.apiName)),
+  );
+  return {
+    type: "datasetV2",
+    datasetV2: {
+      datasetRid: datasetLocator.rid,
+      branchId: datasetLocator.branchId,
+      propertyMapping: buildPropertyMapping(
+        properties,
+        objectType.apiName,
+        ridGenerator,
+      ),
+    },
+  };
 }
 
 /** Convert the primary datasource emitted by maker, preserving its cloud identity. */

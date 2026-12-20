@@ -19,7 +19,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { defineObject } from "../defineObject.js";
 import { defineOntology, dumpOntologyFullMetadata } from "../defineOntology.js";
 import type {
-  ObjectTypeDatasourceDefinition,
+  ObjectTypeBaseDatasourceDefinition,
   ObjectTypeDatasourceMarkingConstraints,
 } from "../object/ObjectTypeDatasourceDefinition.js";
 
@@ -244,10 +244,7 @@ describe("Marking Constraints", () => {
   describe("datasource markingConstraints allowEmptyMarkings", () => {
     function defineDocument(
       markingConstraints: ObjectTypeDatasourceMarkingConstraints | undefined,
-      datasourceType: Exclude<
-        ObjectTypeDatasourceDefinition,
-        { type: "derived" }
-      >["type"] = "dataset",
+      datasourceType: ObjectTypeBaseDatasourceDefinition["type"] = "dataset",
     ) {
       defineObject({
         titlePropertyApiName: "title",

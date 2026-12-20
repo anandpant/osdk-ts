@@ -37,11 +37,15 @@ import {
   type DerivedPropertyAggregation,
   type ObjectTypeDatasourceDefinition_derived,
   resolveBaseDatasource,
+  splitDatasetProperties,
 } from "../../api/object/ObjectTypeDatasourceDefinition.js";
 import { resolveDerivedPropertyLinks } from "../../api/object/resolveDerivedPropertyLinks.js";
 import { isExotic } from "../../api/properties/PropertyTypeType.js";
 import type { CoversEveryVariant } from "../../util/CoversEveryVariant.js";
-import { convertDatasourceDefinition } from "./convertDatasourceDefinition.js";
+import {
+  convertDatasourceDefinition,
+  convertDatasetV2,
+} from "./convertDatasourceDefinition.js";
 import { convertObjectPropertyType } from "./convertObjectPropertyType.js";
 
 export function convertObject(
@@ -85,18 +89,29 @@ export function convertObject(
       : undefined;
 
   const baseDatasource = resolveBaseDatasource(objectType.datasources);
+  const datasetProperties = splitDatasetProperties(
+    objectType,
+    (objectType.properties ?? []).filter(
+      (prop) => !derivedPropertyNames.includes(prop.apiName),
+    ),
+  );
   const objectDatasource = buildDatasource(
     objectType.apiName,
     convertDatasourceDefinition(
       objectType,
-      (objectType.properties ?? []).filter(
-        (prop) => !derivedPropertyNames.includes(prop.apiName),
-      ),
+      datasetProperties.base,
       baseDatasource,
     ),
     classificationInputGroup,
     mandatoryInputGroup,
     baseDatasource.markingConstraints,
+  );
+  const supplementalDatasources = datasetProperties.supplemental.map(
+    ({ datasourceName, properties }) =>
+      buildDatasource(
+        datasourceName,
+        convertDatasetV2(datasourceName, properties),
+      ),
   );
 
   const implementations = objectType.implementsInterfaces ?? [];
@@ -119,6 +134,7 @@ export function convertObject(
     ...propertyDatasources,
     ...derivedDatasources,
     objectDatasource,
+    ...supplementalDatasources,
   ];
   const datasourceNames = new Set<string>();
   for (const { datasourceName } of datasources) {
