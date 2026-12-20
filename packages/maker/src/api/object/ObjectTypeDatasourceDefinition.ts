@@ -21,11 +21,14 @@ import type {
 } from "@osdk/client.unstable";
 
 import type { LinkType } from "../links/LinkType.js";
+import type { ObjectPropertyType } from "./ObjectPropertyType.js";
+import type { ObjectType } from "./ObjectType.js";
 import type { SecurityConditionDefinition } from "./SecurityCondition.js";
 
 export type ObjectTypeDatasourceDefinition =
   | ObjectTypeDatasourceDefinition_stream
   | ObjectTypeDatasourceDefinition_dataset
+  | ObjectTypeDatasourceDefinition_supplementalDataset
   | ObjectTypeDatasourceDefinition_restrictedView
   | ObjectTypeDatasourceDefinition_derived
   | ObjectTypeDatasourceDefinition_direct
@@ -33,7 +36,8 @@ export type ObjectTypeDatasourceDefinition =
 
 export type ObjectTypeBaseDatasourceDefinition = Exclude<
   ObjectTypeDatasourceDefinition,
-  ObjectTypeDatasourceDefinition_derived
+  | ObjectTypeDatasourceDefinition_derived
+  | ObjectTypeDatasourceDefinition_supplementalDataset
 >;
 
 export type ObjectTypePsgDatasourceDefinition = Extract<
@@ -47,7 +51,9 @@ export type ObjectTypePsgDatasourceDefinition = Extract<
 export function isBaseDatasource(
   datasource: ObjectTypeDatasourceDefinition,
 ): datasource is ObjectTypeBaseDatasourceDefinition {
-  return datasource.type !== "derived";
+  return (
+    datasource.type !== "derived" && datasource.type !== "supplementalDataset"
+  );
 }
 
 export function filterDatasourcesByType<
@@ -73,6 +79,7 @@ export function getDatasourceConflictResolution(
     case "stream":
     case "editsOnly":
     case "derived":
+    case "supplementalDataset":
       return undefined;
     default: {
       const _exhaustive: never = datasource;
@@ -100,6 +107,7 @@ export function getDatasourceSecurityConfig(
     case "stream":
     case "restrictedView":
     case "derived":
+    case "supplementalDataset":
       return undefined;
     default: {
       const _exhaustive: never = datasource;
@@ -119,12 +127,91 @@ export function resolveBaseDatasource(
   );
 }
 
+export interface SupplementalDatasetProperties {
+  /** Object-scoped name used for both the dataset locator and the datasource. */
+  datasourceName: string;
+  /** The primary key followed by the properties listed on the dataset. */
+  properties: ObjectPropertyType[];
+}
+
+/**
+ * Splits dataset-backed properties between the base dataset and any
+ * supplemental datasets. Every split includes the primary key.
+ */
+export function splitDatasetProperties(
+  objectType: ObjectType,
+  properties: ReadonlyArray<ObjectPropertyType>,
+): {
+  base: ObjectPropertyType[];
+  supplemental: SupplementalDatasetProperties[];
+} {
+  const supplementalDatasets = filterDatasourcesByType(
+    objectType.datasources ?? [],
+    "supplementalDataset",
+  );
+  if (supplementalDatasets.length === 0) {
+    return { base: [...properties], supplemental: [] };
+  }
+  const byApiName = new Map(properties.map((prop) => [prop.apiName, prop]));
+  const primaryKey = byApiName.get(objectType.primaryKeyPropertyApiName);
+  if (!primaryKey) {
+    throw new Error(
+      `Object "${objectType.apiName}" must back its primary key with a dataset to use supplemental datasets.`,
+    );
+  }
+  const claimed = new Set<string>();
+  const supplemental = supplementalDatasets.map((dataset) => ({
+    datasourceName: `${objectType.apiName}.${dataset.name}`,
+    properties: [
+      primaryKey,
+      ...dataset.properties.map((apiName) => {
+        const prop = byApiName.get(apiName);
+        if (!prop || apiName === objectType.primaryKeyPropertyApiName) {
+          throw new Error(
+            `Object "${objectType.apiName}" supplemental dataset "${dataset.name}" cannot map property "${apiName}".`,
+          );
+        }
+        claimed.add(apiName);
+        return prop;
+      }),
+    ],
+  }));
+  return {
+    base: properties.filter((prop) => !claimed.has(prop.apiName)),
+    supplemental,
+  };
+}
+
 export interface ObjectTypeDatasourceDefinition_dataset {
   type: "dataset";
   conflictResolution?: ObjectTypeDatasourceConflictResolution;
   markingConstraints?: ObjectTypeDatasourceMarkingConstraints;
   objectSecurityPolicy?: ObjectSecurityPolicy;
   propertySecurityGroups?: Array<PropertySecurityGroup>;
+}
+
+/**
+ * An additional dataset that supplies some columns of a read-only object type
+ * whose base datasource is a `dataset`. Each row joins the base dataset row
+ * with the same primary key; rows are never unioned.
+ *
+ * The primary key is mapped from every dataset, so each dataset must contain
+ * the primary key column. Security policies, marking properties, and edits are
+ * not supported on object types that use supplemental datasets.
+ */
+export interface ObjectTypeDatasourceDefinition_supplementalDataset {
+  type: "supplementalDataset";
+  /**
+   * Stable name for this dataset, unique within the object type. It identifies
+   * the Marketplace dataset input and datasource, so renaming it changes both.
+   * Must start with a letter and contain only letters, digits, and `_`.
+   */
+  name: string;
+  /**
+   * Non-primary-key properties read from this dataset. Every other non-derived
+   * property is read from the base dataset.
+   */
+  properties: Array<ObjectTypeFieldApiName>;
 }
 
 export type ObjectTypeDatasourceConflictResolution =

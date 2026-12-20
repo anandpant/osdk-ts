@@ -50,6 +50,8 @@ import {
   filterDatasourcesByType,
   getDatasourceConflictResolution,
   isBaseDatasource,
+  type ObjectTypeBaseDatasourceDefinition,
+  type ObjectTypeDatasourceDefinition,
   type ObjectTypeDatasourceDefinition_derived,
 } from "./object/ObjectTypeDatasourceDefinition.js";
 import type { ObjectTypeDefinition } from "./object/ObjectTypeDefinition.js";
@@ -472,7 +474,148 @@ function validateObjectDatasources(
     validateDerivedDatasource(objectDef, apiName, ds, collector);
   }
 
+  validateSupplementalDatasets(
+    objectDef,
+    datasources,
+    baseDatasources,
+    derivedDatasources,
+    properties,
+    collector,
+  );
+
   return hasEditsOnly ? true : objectDef.editsEnabled;
+}
+
+const SUPPLEMENTAL_DATASET_NAME = /^[A-Za-z][A-Za-z0-9_]*$/u;
+
+function validateSupplementalDatasets(
+  objectDef: ObjectTypeDefinition,
+  datasources: ReadonlyArray<ObjectTypeDatasourceDefinition>,
+  baseDatasources: ReadonlyArray<ObjectTypeBaseDatasourceDefinition>,
+  derivedDatasources: ReadonlyArray<ObjectTypeDatasourceDefinition_derived>,
+  properties: Record<string, ObjectPropertyTypeUserDefinition>,
+  collector: MakerValidationIssueCollector,
+): void {
+  if (!datasources.some((ds) => ds.type === "supplementalDataset")) {
+    return;
+  }
+  const object = `Object "${objectDef.apiName}" uses supplementalDataset datasources and`;
+
+  const base = baseDatasources.length === 1 ? baseDatasources[0] : undefined;
+  collector.check(base?.type === "dataset", {
+    code: "validation_error",
+    message: `${object} requires exactly one base datasource of type "dataset".`,
+    path: ["datasources"],
+  });
+  collector.check(objectDef.editsEnabled !== true, {
+    code: "validation_error",
+    message: `${object} must be read-only; remove editsEnabled.`,
+    path: ["editsEnabled"],
+  });
+  collector.check(!objectDef.includeEmptyBackingDatasource, {
+    code: "validation_error",
+    message: `${object} cannot use includeEmptyBackingDatasource.`,
+    path: ["includeEmptyBackingDatasource"],
+  });
+  for (const [propApiName, prop] of Object.entries(properties)) {
+    collector.check(
+      !(typeof prop.type === "object" && prop.type.type === "marking"),
+      {
+        code: "validation_error",
+        message: `${object} cannot have marking property "${propApiName}".`,
+        path: ["properties", propApiName, "type"],
+      },
+    );
+    collector.check(!prop.editOnly, {
+      code: "validation_error",
+      message: `${object} cannot have edit-only property "${propApiName}".`,
+      path: ["properties", propApiName, "editOnly"],
+    });
+  }
+
+  const derivedPropertyNames = new Set(
+    derivedDatasources.flatMap((ds) => Object.keys(ds.propertyMapping)),
+  );
+  const names = new Set<string>();
+  const claimedBy = new Map<string, string>();
+  for (const [index, datasource] of datasources.entries()) {
+    if (
+      datasource.type !== "dataset" &&
+      datasource.type !== "supplementalDataset"
+    )
+      continue;
+    const source =
+      datasource.type === "dataset"
+        ? "its base dataset"
+        : `supplemental dataset "${datasource.name}"`;
+    for (const field of [
+      "objectSecurityPolicy",
+      "propertySecurityGroups",
+      "markingConstraints",
+      "conflictResolution",
+    ]) {
+      collector.check(Reflect.get(datasource, field) === undefined, {
+        code: "validation_error",
+        message: `${object} cannot set ${field} on ${source}.`,
+        path: ["datasources", index, field],
+      });
+    }
+    if (datasource.type === "dataset") continue;
+    const { name } = datasource;
+    collector.check(SUPPLEMENTAL_DATASET_NAME.test(name), {
+      code: "validation_error",
+      message: `${object} has supplemental dataset name "${name}", which must start with a letter and contain only letters, digits, and "_".`,
+      path: ["datasources", index, "name"],
+    });
+    collector.check(!names.has(name), {
+      code: "validation_error",
+      message: `${object} has more than one supplemental dataset named "${name}".`,
+      path: ["datasources", index, "name"],
+    });
+    names.add(name);
+    collector.check(datasource.properties.length > 0, {
+      code: "validation_error",
+      message: `${object} has supplemental dataset "${name}" with no properties.`,
+      path: ["datasources", index, "properties"],
+    });
+    for (const [propIndex, propApiName] of datasource.properties.entries()) {
+      const path = ["datasources", index, "properties", propIndex];
+      const property = Object.hasOwn(properties, propApiName)
+        ? properties[propApiName]
+        : undefined;
+      if (property === undefined) {
+        collector.check(false, {
+          code: "validation_error",
+          message: `${object} maps unknown property "${propApiName}" to supplemental dataset "${name}".`,
+          path,
+        });
+        continue;
+      }
+      collector.check(propApiName !== objectDef.primaryKeyPropertyApiName, {
+        code: "validation_error",
+        message: `${object} lists primary key "${propApiName}" on supplemental dataset "${name}"; the primary key is mapped from every dataset, so remove it.`,
+        path,
+      });
+      const previous = claimedBy.get(propApiName);
+      collector.check(previous === undefined, {
+        code: "validation_error",
+        message: `${object} maps property "${propApiName}" to both supplemental datasets "${previous}" and "${name}".`,
+        path,
+      });
+      claimedBy.set(propApiName, previous ?? name);
+      collector.check(
+        !derivedPropertyNames.has(propApiName) &&
+          property.type !== "mediaReference" &&
+          property.type !== "geotimeSeries" &&
+          property.reference === undefined,
+        {
+          code: "validation_error",
+          message: `${object} cannot map property "${propApiName}" to supplemental dataset "${name}"; derived, media reference, and geotime series properties stay on their own datasources.`,
+          path,
+        },
+      );
+    }
+  }
 }
 
 type ValidationResult = { type: "valid" } | { type: "invalid"; reason: string };

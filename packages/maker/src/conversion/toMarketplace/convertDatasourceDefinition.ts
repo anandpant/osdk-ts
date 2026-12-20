@@ -114,13 +114,7 @@ export function convertDatasourceDefinition(
           },
         };
       }
-      return {
-        type: "datasetV2",
-        datasetV2: {
-          datasetRid: objectType.apiName,
-          propertyMapping: buildPropertyMapping(properties),
-        },
-      };
+      return convertDatasetV2(objectType.apiName, properties);
     default: {
       const _exhaustive: never = baseDatasource;
       throw new Error(
@@ -128,6 +122,19 @@ export function convertDatasourceDefinition(
       );
     }
   }
+}
+
+export function convertDatasetV2(
+  datasetName: string,
+  properties: ObjectPropertyType[],
+): OntologyIrObjectTypeDatasourceDefinition {
+  return {
+    type: "datasetV2",
+    datasetV2: {
+      datasetRid: datasetName,
+      propertyMapping: buildPropertyMapping(properties),
+    },
+  };
 }
 
 function convertPropertySecurityGroups(

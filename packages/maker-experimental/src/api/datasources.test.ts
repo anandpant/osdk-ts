@@ -518,4 +518,58 @@ describe("Object type datasources", () => {
       ).toHaveLength(1);
     });
   });
+
+  it("preserves the base input and maps the supplemental dataset in Marketplace and on edge", async () => {
+    const apiName = "com.palantir.task";
+    const original = await defineTestOntology(() => {
+      defineObject(
+        createTaskDefinition({
+          properties: { id: { type: "string" }, title: { type: "string" } },
+        }),
+      );
+    });
+    const task = createTaskDefinition({
+      datasources: [
+        { type: "dataset" },
+        {
+          type: "supplementalDataset",
+          name: "notes",
+          properties: ["privateNotes"],
+        },
+      ],
+    });
+    const result = await defineTestOntology(
+      () => {
+        defineObject(task);
+      },
+      { targetEnvironment: "EDGE" },
+    );
+
+    const block = getObjectTypeBlock(result, apiName);
+    const [base, notes] = block.datasources;
+    const [previous] = getObjectTypeBlock(original, apiName).datasources;
+    expect(base).toEqual(previous);
+    expect(notes.rid).not.toBe(base.rid);
+    const input = ReadableIdGenerator.getForDataset("com.palantir.task.notes");
+    expect(result.shapes.inputShapes.get(input)?.type).toBe(
+      "tabularDatasource",
+    );
+
+    const rids = getPropertyRidsByApiName(block);
+    invariant(notes.datasource.type === "datasetV2", "Expected notes dataset");
+    const { datasetRid, propertyMapping } = notes.datasource.datasetV2;
+    expect(propertyMapping).toEqual({
+      [rids.id]: { type: "column", column: "id" },
+      [rids.privateNotes]: { type: "column", column: "privateNotes" },
+    });
+    expect(block.mappedEdgeOnlyDatasources).toMatchObject([
+      { rid: base.rid },
+      {
+        rid: notes.rid,
+        datasource: {
+          direct: { directSourceRid: datasetRid, propertyMapping },
+        },
+      },
+    ]);
+  });
 });

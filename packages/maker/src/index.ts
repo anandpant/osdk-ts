@@ -182,10 +182,12 @@ export type {
   ObjectTypeDatasourceDefinition_derived,
   ObjectTypeDatasourceDefinition_direct,
   ObjectTypeDatasourceDefinition_editsOnly,
+  ObjectTypeDatasourceDefinition_supplementalDataset,
   ObjectTypeDatasourceMarkingConstraints,
   ObjectTypeMarkingConstraintSettings,
   ObjectTypePsgDatasourceDefinition,
   PropertySecurityGroup,
+  SupplementalDatasetProperties,
 } from "./api/object/ObjectTypeDatasourceDefinition.js";
 export {
   filterDatasourcesByType,
@@ -193,6 +195,7 @@ export {
   getDatasourceSecurityConfig,
   isBaseDatasource,
   resolveBaseDatasource,
+  splitDatasetProperties,
 } from "./api/object/ObjectTypeDatasourceDefinition.js";
 export type { ObjectTypeDefinition } from "./api/object/ObjectTypeDefinition.js";
 export { resolveDerivedPropertyLinks } from "./api/object/resolveDerivedPropertyLinks.js";
