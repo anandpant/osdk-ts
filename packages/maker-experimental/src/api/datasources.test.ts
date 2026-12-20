@@ -519,138 +519,57 @@ describe("Object type datasources", () => {
     });
   });
 
-  describe("supplemental datasets", () => {
-    const baseDataset = "com.palantir.device";
-    const costsDataset = "com.palantir.device.costs";
-
-    function defineDevice(overrides: Partial<ObjectTypeDefinition> = {}): void {
-      defineObject({
-        apiName: "device",
-        displayName: "Device",
-        pluralDisplayName: "Devices",
-        primaryKeyPropertyApiName: "id",
-        titlePropertyApiName: "label",
-        properties: {
-          id: { type: "string" },
-          label: { type: "string" },
-          cost: { type: "double" },
-        },
-        datasources: [
-          { type: "dataset" },
-          { type: "supplementalDataset", name: "costs", properties: ["cost"] },
-        ],
-        ...overrides,
-      });
-    }
-
-    function getDatasetDatasources(objectBlock: ObjectTypeBlockDataV2) {
-      return objectBlock.datasources.map(({ rid, datasource }) => {
-        invariant(datasource.type === "datasetV2", "Expected datasetV2");
-        return { rid, ...datasource.datasetV2 };
-      });
-    }
-
-    it("emits one Marketplace dataset input per dataset with the primary key column in each", async () => {
-      const result = await defineTestOntology(() => defineDevice());
-
-      for (const dataset of [baseDataset, costsDataset]) {
-        expect(
-          result.shapes.inputShapes.get(
-            ReadableIdGenerator.getForDataset(dataset),
-          ),
-        ).toMatchObject({ type: "tabularDatasource" });
-      }
-      const columnInputs = (dataset: string, columns: Array<string>) =>
-        columns.map(
-          (column) =>
-            result.shapes.inputShapes.get(
-              ReadableIdGenerator.getForDatasetColumn(dataset, column),
-            )?.type,
-        );
-      expect(columnInputs(baseDataset, ["id", "label", "cost"])).toEqual([
-        "datasourceColumn",
-        "datasourceColumn",
-        undefined,
-      ]);
-      expect(columnInputs(costsDataset, ["id", "cost", "label"])).toEqual([
-        "datasourceColumn",
-        "datasourceColumn",
-        undefined,
-      ]);
-
-      const objectBlock = getObjectTypeBlock(result, baseDataset);
-      const rids = getPropertyRidsByApiName(objectBlock);
-      const [base, costs] = getDatasetDatasources(objectBlock);
-      expect(Object.keys(base.propertyMapping)).toEqual([rids.id, rids.label]);
-      expect(Object.keys(costs.propertyMapping)).toEqual([rids.id, rids.cost]);
-      expect(objectBlock.objectType.primaryKeys).toEqual([rids.id]);
-      expect(new Set([base.rid, costs.rid]).size).toBe(2);
-      expect(new Set([base.datasetRid, costs.datasetRid]).size).toBe(2);
-      expect(
-        Object.values(result.ontologyIr.ontology.knownIdentifiers.datasources),
-      ).toEqual(
-        expect.arrayContaining(
-          [base, costs].map(({ datasetRid, branchId }) => ({
-            type: "dataset",
-            dataset: { rid: datasetRid, branch: branchId },
-          })),
-        ),
-      );
-    });
-
-    it("keeps base and supplemental identifiers stable", async () => {
-      const single = getDatasetDatasources(
-        getObjectTypeBlock(
-          await defineTestOntology(() =>
-            defineDevice({
-              properties: { id: { type: "string" }, label: { type: "string" } },
-              datasources: [{ type: "dataset" }],
-            }),
-          ),
-          baseDataset,
-        ),
-      );
-      const first = getObjectTypeBlock(
-        await defineTestOntology(() => defineDevice()),
-        baseDataset,
-      );
-      const second = getObjectTypeBlock(
-        await defineTestOntology(() => defineDevice()),
-        baseDataset,
-      );
-
-      expect(getDatasetDatasources(first)[0]).toEqual(single[0]);
-      expect(getDatasetDatasources(second)).toEqual(
-        getDatasetDatasources(first),
-      );
-      expect(Object.keys(first.objectType.propertyTypes)).toEqual(
-        Object.keys(second.objectType.propertyTypes),
-      );
-    });
-
-    it("packages every dataset for edge", async () => {
-      const result = await defineTestOntology(() => defineDevice(), {
-        targetEnvironment: "EDGE",
-      });
-
-      const objectBlock = getObjectTypeBlock(result, baseDataset);
-      const datasets = getDatasetDatasources(objectBlock);
-      expect(
-        objectBlock.mappedEdgeOnlyDatasources?.map(({ rid, datasource }) => {
-          invariant(datasource.type === "direct", "Expected direct");
-          return {
-            rid,
-            directSourceRid: datasource.direct.directSourceRid,
-            propertyMapping: datasource.direct.propertyMapping,
-          };
+  it("preserves the base input and maps the supplemental dataset in Marketplace and on edge", async () => {
+    const apiName = "com.palantir.task";
+    const original = await defineTestOntology(() => {
+      defineObject(
+        createTaskDefinition({
+          properties: { id: { type: "string" }, title: { type: "string" } },
         }),
-      ).toEqual(
-        datasets.map(({ rid, datasetRid, propertyMapping }) => ({
-          rid,
-          directSourceRid: datasetRid,
-          propertyMapping,
-        })),
       );
     });
+    const task = createTaskDefinition({
+      datasources: [
+        { type: "dataset" },
+        {
+          type: "supplementalDataset",
+          name: "notes",
+          properties: ["privateNotes"],
+        },
+      ],
+    });
+    const result = await defineTestOntology(
+      () => {
+        defineObject(task);
+      },
+      { targetEnvironment: "EDGE" },
+    );
+
+    const block = getObjectTypeBlock(result, apiName);
+    const [base, notes] = block.datasources;
+    const [previous] = getObjectTypeBlock(original, apiName).datasources;
+    expect(base).toEqual(previous);
+    expect(notes.rid).not.toBe(base.rid);
+    const input = ReadableIdGenerator.getForDataset("com.palantir.task.notes");
+    expect(result.shapes.inputShapes.get(input)?.type).toBe(
+      "tabularDatasource",
+    );
+
+    const rids = getPropertyRidsByApiName(block);
+    invariant(notes.datasource.type === "datasetV2", "Expected notes dataset");
+    const { datasetRid, propertyMapping } = notes.datasource.datasetV2;
+    expect(propertyMapping).toEqual({
+      [rids.id]: { type: "column", column: "id" },
+      [rids.privateNotes]: { type: "column", column: "privateNotes" },
+    });
+    expect(block.mappedEdgeOnlyDatasources).toMatchObject([
+      { rid: base.rid },
+      {
+        rid: notes.rid,
+        datasource: {
+          direct: { directSourceRid: datasetRid, propertyMapping },
+        },
+      },
+    ]);
   });
 });

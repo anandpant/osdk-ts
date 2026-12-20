@@ -1624,6 +1624,77 @@ describe("Object Types", () => {
     });
   });
 
+  describe("supplemental datasets", () => {
+    const notes = {
+      type: "supplementalDataset" as const,
+      name: "notes",
+      properties: ["privateNotes"],
+    };
+
+    it("maps only the primary key to both datasets", () => {
+      defineObject(
+        createObjectDefinition({ datasources: [{ type: "dataset" }, notes] }),
+      );
+
+      const { datasources } = getObjectBlock("com.palantir.task");
+      expect(datasources.map(({ datasource }) => datasource)).toEqual([
+        {
+          type: "datasetV2",
+          datasetV2: {
+            datasetRid: "com.palantir.task",
+            propertyMapping: {
+              id: { type: "column", column: "id" },
+              title: { type: "column", column: "title" },
+            },
+          },
+        },
+        {
+          type: "datasetV2",
+          datasetV2: {
+            datasetRid: "com.palantir.task.notes",
+            propertyMapping: {
+              id: { type: "column", column: "id" },
+              privateNotes: { type: "column", column: "privateNotes" },
+            },
+          },
+        },
+      ]);
+    });
+
+    it("rejects two datasets claiming the same property", () => {
+      const task = createObjectDefinition({
+        datasources: [
+          { type: "dataset" },
+          notes,
+          { ...notes, name: "archive" },
+        ],
+      });
+      expectValidationIssues(
+        () => defineObject(task),
+        ['maps property "privateNotes" to both supplemental datasets'],
+      );
+    });
+
+    it("rejects edits on an object backed by multiple datasets", () => {
+      const task = createObjectDefinition({
+        editsEnabled: true,
+        datasources: [{ type: "dataset" }, notes],
+      });
+      expectValidationIssues(() => defineObject(task), ["must be read-only"]);
+    });
+
+    it("rejects a security policy instead of dropping it from a supplemental dataset", () => {
+      const security = { objectSecurityPolicy: { name: "readers" } };
+      const task = createObjectDefinition({
+        datasources: [{ type: "dataset" }, { ...notes, ...security }],
+      });
+      expectValidationIssues(
+        () => defineObject(task),
+        [{ path: ["datasources", 1, "objectSecurityPolicy"] }],
+      );
+    });
+  });
+
   describe("editsOnly datasources", () => {
     function editsOnlyTaskDefinition(
       overrides: Partial<ObjectTypeDefinition> = {},
