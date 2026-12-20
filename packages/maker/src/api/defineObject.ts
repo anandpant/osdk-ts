@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 
-import invariant from "tiny-invariant";
-
 import { getObject } from "../conversion/toMarketplace/convertLink.js";
 import {
   API_NAME_PATTERN,
@@ -23,6 +21,10 @@ import {
   isValidObjectApiName,
   OBJECT_API_NAME_PATTERN,
 } from "../util/ApiNameValidator.js";
+import {
+  createValidationIssueCollector,
+  type MakerValidationIssueCollector,
+} from "../validation.js";
 import { cloneDefinition } from "./cloneDefinition.js";
 import { OntologyEntityTypeEnum } from "./common/OntologyEntityTypeEnum.js";
 import {
@@ -43,14 +45,19 @@ import {
 import type { ObjectPropertyType } from "./object/ObjectPropertyType.js";
 import type { ObjectPropertyTypeUserDefinition } from "./object/ObjectPropertyTypeUserDefinition.js";
 import type { ObjectType } from "./object/ObjectType.js";
-import type {
-  DerivedPropertyAggregation,
-  ObjectTypeDatasourceDefinition_derived,
-  ObjectTypeDatasourceDefinition_stream,
+import {
+  type DerivedPropertyAggregation,
+  filterDatasourcesByType,
+  getDatasourceConflictResolution,
+  isBaseDatasource,
+  type ObjectTypeDatasourceDefinition_derived,
 } from "./object/ObjectTypeDatasourceDefinition.js";
 import type { ObjectTypeDefinition } from "./object/ObjectTypeDefinition.js";
 import type { ObjectTypeStatus } from "./object/ObjectTypeStatus.js";
 import { resolveDerivedPropertyLinks } from "./object/resolveDerivedPropertyLinks.js";
+import { validateMediaReferences } from "./object/validateMediaReferences.js";
+import { applyDecimalDefaults } from "./properties/applyDecimalDefaults.js";
+import { propertyTypesMatch } from "./properties/propertyTypesMatch.js";
 import type { PropertyTypeType } from "./properties/PropertyTypeType.js";
 import { isExotic, isStruct } from "./properties/PropertyTypeType.js";
 import {
@@ -69,103 +76,104 @@ const ISO_8601_DATETIME =
 export function defineObject(
   objectDefInput: ObjectTypeDefinition,
 ): ObjectTypeDefinition {
-  const objectDef = cloneDefinition(objectDefInput);
-  const apiName = namespace + objectDef.apiName;
-  const propertyApiNames = objectDef.properties
-    ? Object.keys(objectDef.properties)
-    : [];
-  if (
-    ontologyDefinition[OntologyEntityTypeEnum.OBJECT_TYPE][apiName] !==
-    undefined
-  ) {
-    throw new Error(
-      `Object type with apiName ${objectDef.apiName} is already defined`,
-    );
-  }
-  invariant(
-    isValidObjectApiName(objectDef.apiName),
-    `Invalid API name ${objectDef.apiName}. API names must match the regex ${OBJECT_API_NAME_PATTERN}.`,
+  const collector = createValidationIssueCollector();
+  const properties = Object.fromEntries(
+    Object.entries(objectDefInput.properties ?? {}).map(
+      ([apiName, property]) => [
+        apiName,
+        {
+          ...property,
+          type:
+            property.sharedPropertyType?.type ??
+            applyDecimalDefaults(property.type),
+        },
+      ],
+    ),
   );
+  const objectDef = { ...cloneDefinition(objectDefInput), properties };
+  validateMediaReferences(objectDef, collector);
+  const apiName = namespace + objectDef.apiName;
+  const propertyApiNames = Object.keys(properties);
+
+  collector.check(
+    ontologyDefinition[OntologyEntityTypeEnum.OBJECT_TYPE][apiName] ===
+      undefined,
+    {
+      code: "duplicate_definition",
+      message: `Object type with apiName ${objectDef.apiName} is already defined`,
+      path: ["apiName"],
+    },
+  );
+
+  collector.check(isValidObjectApiName(objectDef.apiName), {
+    code: "invalid_api_name",
+    message: `Invalid API name ${objectDef.apiName}. API names must match the regex ${OBJECT_API_NAME_PATTERN}.`,
+    path: ["apiName"],
+  });
   const propertyBySharedPropertyType = new Map<string, string>();
-  propertyApiNames.forEach((apiName) => {
-    invariant(
-      isValidApiName(apiName),
-      `Invalid API name ${apiName} for property on object ${objectDef.apiName}. API names must match the regex ${API_NAME_PATTERN}.`,
+  propertyApiNames.forEach((propertyApiName) => {
+    collector.check(
+      isValidApiName(propertyApiName),
+      `Invalid API name ${propertyApiName} for property on object ${objectDef.apiName}. API names must match the regex ${API_NAME_PATTERN}.`,
     );
-    invariant(
-      objectDef.properties?.[apiName]?.includeEmptyBackingMediaSet !== true ||
-        objectDef.properties[apiName].type === "mediaReference",
-      `Property ${apiName} on object ${objectDef.apiName} can only use includeEmptyBackingMediaSet when its type is mediaReference`,
+    collector.check(
+      properties[propertyApiName].includeEmptyBackingMediaSet !== true ||
+        properties[propertyApiName].type === "mediaReference",
+      `Property ${propertyApiName} on object ${objectDef.apiName} can only use includeEmptyBackingMediaSet when its type is mediaReference`,
     );
-    const sharedPropertyType =
-      objectDef.properties?.[apiName]?.sharedPropertyType;
+    const sharedPropertyType = properties[propertyApiName].sharedPropertyType;
+    collector.check(
+      properties[propertyApiName].backingMediaSetMarkings === undefined ||
+        (properties[propertyApiName].type === "mediaReference" &&
+          properties[propertyApiName].includeEmptyBackingMediaSet === true),
+      `Property ${propertyApiName} on object ${objectDef.apiName} can only use backingMediaSetMarkings with includeEmptyBackingMediaSet on a mediaReference`,
+    );
     if (sharedPropertyType !== undefined) {
+      const type = sharedPropertyType.type;
+      if (
+        type === "decimal" ||
+        (typeof type === "object" && type.type === "decimal")
+      ) {
+        collector.check(
+          typeof type === "object" &&
+            type.precision != null &&
+            type.scale != null,
+          `Decimal shared property type "${sharedPropertyType.apiName}" backing property "${propertyApiName}" on object "${objectDef.apiName}" must specify both precision and scale. If this was imported, please regenerate the ontology import.`,
+        );
+      }
       const previousProperty = propertyBySharedPropertyType.get(
         sharedPropertyType.apiName,
       );
-      invariant(
+      collector.check(
         previousProperty === undefined,
-        `Shared property type "${sharedPropertyType.apiName}" cannot back both "${previousProperty}" and "${apiName}" on object "${objectDef.apiName}". A shared property type can only back one property per object.`,
+        `Shared property type "${sharedPropertyType.apiName}" cannot back both "${previousProperty}" and "${propertyApiName}" on object "${objectDef.apiName}". A shared property type can only back one property per object.`,
       );
-      propertyBySharedPropertyType.set(sharedPropertyType.apiName, apiName);
+      propertyBySharedPropertyType.set(
+        sharedPropertyType.apiName,
+        propertyApiName,
+      );
     }
   });
-  invariant(
+  collector.check(
     propertyApiNames.includes(objectDef.titlePropertyApiName),
     `Title property ${objectDef.titlePropertyApiName} is not defined on object ${objectDef.apiName}`,
   );
-  invariant(
+  collector.check(
     propertyApiNames.includes(objectDef.primaryKeyPropertyApiName),
     `Primary key property ${objectDef.primaryKeyPropertyApiName} does not exist on object ${objectDef.apiName}`,
   );
 
-  invariant(
-    !objectDef.properties?.[objectDef.primaryKeyPropertyApiName]?.editOnly,
+  collector.check(
+    !properties[objectDef.primaryKeyPropertyApiName]?.editOnly,
     `Primary key property ${objectDef.primaryKeyPropertyApiName} on object ${objectDef.apiName} cannot be edit-only`,
   );
 
-  if (objectDef.includeEmptyBackingDatasource && objectDef.datasources) {
-    const nonDatasetDatasources = objectDef.datasources.filter(
-      (ds) => ds.type !== "dataset" && ds.type !== "derived",
-    );
-    invariant(
-      nonDatasetDatasources.length === 0,
-      `Object type "${objectDef.apiName}" has non-dataset datasources (${nonDatasetDatasources
-        .map((ds) => ds.type)
-        .join(", ")}) and cannot use includeEmptyBackingDatasource. ` +
-        `Empty backing datasources are only supported for object types with dataset datasources.`,
-    );
-  }
-
-  const retentionPeriods = (
-    (objectDef.datasources ?? []).filter(
-      (ds) => ds.type === "stream",
-    ) as ObjectTypeDatasourceDefinition_stream[]
-  ).map((ds) => ds.retentionPeriod);
-  retentionPeriods.forEach((retentionPeriod) => {
-    invariant(
-      retentionPeriod === undefined || ISO_8601_DURATION.test(retentionPeriod),
-      `Retention period "${retentionPeriod}" on object "${objectDef.apiName}" is not a valid ISO 8601 duration string`,
-    );
-  });
-
-  const baseDatasources = (objectDef.datasources ?? []).filter((ds) =>
-    ["dataset", "stream", "restrictedView"].includes(ds.type),
+  const editsEnabled = validateObjectDatasources(
+    objectDef,
+    apiName,
+    properties,
+    collector,
   );
-  invariant(
-    baseDatasources.length <= 1,
-    `Object ${objectDef.apiName} has more than one base datasource (got: [${baseDatasources
-      .map((ds) => ds.type)
-      .join(", ")}])`,
-  );
-  const derivedDatasources = (objectDef.datasources ?? []).filter(
-    (ds) => ds.type === "derived",
-  );
-  if (derivedDatasources.length > 0) {
-    derivedDatasources.forEach((ds) =>
-      validateDerivedDatasource(objectDef, apiName, ds),
-    );
-  }
 
   // Validate property statuses match the object status.
   // An experimental object can only have experimental properties.
@@ -179,17 +187,15 @@ export function defineObject(
     objectStatusType === "example"
   ) {
     const mismatchedProperties: string[] = [];
-    Object.entries(objectDef.properties ?? {}).forEach(
-      ([apiName, property]) => {
-        if (property.status !== undefined) {
-          const propertyStatusType = getStatusType(property.status);
-          if (propertyStatusType !== objectStatusType) {
-            mismatchedProperties.push(apiName);
-          }
+    Object.entries(properties).forEach(([propertyApiName, property]) => {
+      if (property.status !== undefined) {
+        const propertyStatusType = getStatusType(property.status);
+        if (propertyStatusType !== objectStatusType) {
+          mismatchedProperties.push(propertyApiName);
         }
-      },
-    );
-    invariant(
+      }
+    });
+    collector.check(
       mismatchedProperties.length === 0,
       `Object "${objectDef.apiName}" has "${objectStatusType}" status, but the following properties have a different status: ${mismatchedProperties.join(
         ", ",
@@ -204,24 +210,21 @@ export function defineObject(
     objectDef.status.type === "deprecated"
   ) {
     const deadline = objectDef.status.deadline;
-    invariant(
+    collector.check(
       deadline !== undefined && ISO_8601_DATETIME.test(deadline),
       `Deprecated status deadline "${deadline}" on object "${objectDef.apiName}" is not a valid ISO 8601 datetime string`,
     );
   }
-  const titleProp =
-    objectDef.properties?.[objectDef.titlePropertyApiName]?.type;
-  invariant(
+  const titleProp = properties[objectDef.titlePropertyApiName]?.type;
+  collector.check(
     !isExotic(titleProp) ||
       (isStruct(titleProp) &&
         titleProp.mainValue &&
         !isExotic(titleProp.mainValue.type)),
     `Title property ${objectDef.titlePropertyApiName} must be a primitive type`,
   );
-  invariant(
-    !isExotic(
-      objectDef.properties?.[objectDef.primaryKeyPropertyApiName]?.type,
-    ),
+  collector.check(
+    !isExotic(properties[objectDef.primaryKeyPropertyApiName]?.type),
     `Primary key property ${objectDef.primaryKeyPropertyApiName} can only be primitive types`,
   );
 
@@ -259,14 +262,16 @@ export function defineObject(
     const validateProperty = (
       interfaceProp: [string, InterfacePropertyType],
     ): ValidationResult => {
-      const apiName = isInterfaceSharedPropertyType(interfaceProp[1])
+      const interfacePropertyApiName = isInterfaceSharedPropertyType(
+        interfaceProp[1],
+      )
         ? interfaceProp[1].sharedPropertyType.apiName
         : interfaceProp[0];
-      if (apiName in interfaceToObjectProperties) {
+      if (interfacePropertyApiName in interfaceToObjectProperties) {
         return validateInterfaceImplProperty(
           interfaceProp[1],
-          apiName,
-          interfaceToObjectProperties[apiName],
+          interfacePropertyApiName,
+          interfaceToObjectProperties[interfacePropertyApiName],
           objectDef,
         );
       }
@@ -275,7 +280,7 @@ export function defineObject(
       }
       return {
         type: "invalid",
-        reason: `Interface spt ${apiName} not implemented by ${objectDef.apiName} object definition`,
+        reason: `Interface spt ${interfacePropertyApiName} not implemented by ${objectDef.apiName} object definition`,
       };
     };
     const validations = Object.entries(
@@ -284,38 +289,190 @@ export function defineObject(
     const allFailedValidations = validations
       .concat(nonExistentInterfaceProperties)
       .filter((val) => val.type === "invalid");
-    invariant(
+    collector.check(
       allFailedValidations.length === 0,
       "\n" + allFailedValidations.map(formatValidationErrors).join("\n"),
     );
   });
 
   const flattenedProperties: Array<ObjectPropertyType> = Object.entries(
-    objectDef.properties ?? {},
-  ).map(([apiName, property]) =>
-    convertUserObjectPropertyType(apiName, property),
+    properties,
+  ).map(([propertyApiName, property]) =>
+    convertUserObjectPropertyType(propertyApiName, property),
   );
 
-  const finalObject: ObjectType = {
+  const normalizedObjectDef: ObjectTypeDefinition = {
     ...objectDef,
+    editsEnabled,
+  };
+
+  const finalObject: ObjectType = {
+    ...normalizedObjectDef,
     apiName,
     __type: OntologyEntityTypeEnum.OBJECT_TYPE,
     properties: flattenedProperties,
   };
   const context = `Object type "${apiName}"`;
-  validateDisplayMetadataLengths(finalObject, context);
+  validateDisplayMetadataLengths(finalObject, context, collector);
   for (const property of flattenedProperties) {
     const propertyContext = `${context}, property "${property.apiName}"`;
     validateDisplayMetadataLengths(
       property,
       propertyContext,
+      collector,
       OBJECT_PROPERTY_DISPLAY_NAME_LIMIT,
     );
-    validateStructFieldMetadata(property.type, propertyContext);
+    validateStructFieldMetadata(property.type, propertyContext, collector);
   }
+  collector.throwIfAnyIssues();
   updateOntology(finalObject);
-  objectDef.apiName = apiName;
-  return objectDef;
+  return { ...normalizedObjectDef, apiName };
+}
+
+function validateObjectDatasources(
+  objectDef: ObjectTypeDefinition,
+  apiName: string,
+  properties: Record<string, ObjectPropertyTypeUserDefinition>,
+  collector: MakerValidationIssueCollector,
+): boolean | undefined {
+  const datasources = objectDef.datasources ?? [];
+  const baseDatasources = datasources.filter(isBaseDatasource);
+  const derivedDatasources = filterDatasourcesByType(datasources, "derived");
+
+  collector.check(
+    baseDatasources.length <= 1,
+    `Object ${objectDef.apiName} has more than one base datasource (got: [${baseDatasources
+      .map((ds) => ds.type)
+      .join(", ")}])`,
+  );
+
+  const hasEditsOnly = baseDatasources.some((ds) => ds.type === "editsOnly");
+  if (hasEditsOnly) {
+    collector.check(objectDef.permission === "publicProject", {
+      code: "validation_error",
+      message: `Object "${objectDef.apiName}" uses an editsOnly datasource and requires permission: "publicProject".`,
+      path: ["permission"],
+    });
+    for (const [index, datasource] of datasources.entries()) {
+      if (datasource.type !== "editsOnly") continue;
+      collector.check(
+        Object.keys(datasource.objectSecurityPolicy?.assumedMarkings ?? {})
+          .length === 0,
+        {
+          code: "validation_error",
+          message: `Object "${objectDef.apiName}" uses an editsOnly datasource and cannot set assumedMarkings on its object security policy.`,
+          path: [
+            "datasources",
+            index,
+            "objectSecurityPolicy",
+            "assumedMarkings",
+          ],
+        },
+      );
+      datasource.propertySecurityGroups?.forEach((group, groupIndex) => {
+        collector.check(Object.keys(group.assumedMarkings ?? {}).length === 0, {
+          code: "validation_error",
+          message: `Property security group "${group.name}" on editsOnly object "${objectDef.apiName}" cannot set assumedMarkings.`,
+          path: [
+            "datasources",
+            index,
+            "propertySecurityGroups",
+            groupIndex,
+            "assumedMarkings",
+          ],
+        });
+      });
+    }
+    collector.check(objectDef.editsEnabled !== false, {
+      code: "validation_error",
+      message: `Object "${objectDef.apiName}" uses an editsOnly datasource and cannot set editsEnabled to false.`,
+      path: ["editsEnabled"],
+    });
+
+    for (const [propApiName, prop] of Object.entries(properties)) {
+      collector.check(prop.editOnly !== false, {
+        code: "validation_error",
+        message: `Property "${propApiName}" on editsOnly object "${objectDef.apiName}" cannot set editOnly to false.`,
+        path: ["properties", propApiName, "editOnly"],
+      });
+    }
+  }
+
+  const hasMarkingProperty = (markingType: "CBAC" | "MANDATORY") =>
+    Object.values(properties).some(
+      (property) =>
+        typeof property.type === "object" &&
+        property.type.type === "marking" &&
+        property.type.markingType === markingType,
+    );
+  for (const datasource of baseDatasources) {
+    const { markingConstraints } = datasource;
+    collector.check(
+      markingConstraints?.mandatory === undefined ||
+        hasMarkingProperty("MANDATORY"),
+      `Object "${objectDef.apiName}" sets datasource markingConstraints.mandatory but has no MANDATORY marking property. Add a MANDATORY marking property or remove markingConstraints.mandatory.`,
+    );
+    collector.check(
+      markingConstraints?.cbac === undefined || hasMarkingProperty("CBAC"),
+      `Object "${objectDef.apiName}" sets datasource markingConstraints.cbac but has no CBAC marking property. Add a CBAC marking property or remove markingConstraints.cbac.`,
+    );
+  }
+
+  if (objectDef.includeEmptyBackingDatasource) {
+    const nonDatasetDatasources = baseDatasources.filter(
+      (ds) => ds.type !== "dataset",
+    );
+    collector.check(nonDatasetDatasources.length === 0, {
+      code: "validation_error",
+      message:
+        `Object type "${objectDef.apiName}" has non-dataset datasources (${nonDatasetDatasources
+          .map((ds) => ds.type)
+          .join(", ")}) and cannot use includeEmptyBackingDatasource. ` +
+        `Empty backing datasources are only supported for object types with dataset datasources.`,
+      path: ["includeEmptyBackingDatasource"],
+    });
+  }
+
+  const streamDatasources = filterDatasourcesByType(baseDatasources, "stream");
+  for (const { retentionPeriod } of streamDatasources) {
+    collector.check(
+      retentionPeriod === undefined || ISO_8601_DURATION.test(retentionPeriod),
+      `Retention period "${retentionPeriod}" on object "${objectDef.apiName}" is not a valid ISO 8601 duration string`,
+    );
+  }
+
+  for (const [index, datasource] of datasources.entries()) {
+    const conflictResolution = getDatasourceConflictResolution(datasource);
+    if (conflictResolution?.type !== "mostRecentValue") {
+      continue;
+    }
+    const { timestampPropertyApiName } = conflictResolution;
+    const property = properties[timestampPropertyApiName];
+    collector.check(
+      property?.type === "timestamp" &&
+        !property.array &&
+        !property.editOnly &&
+        !derivedDatasources.some((derived) =>
+          Object.hasOwn(derived.propertyMapping, timestampPropertyApiName),
+        ),
+      {
+        code: "validation_error",
+        message: `Object "${objectDef.apiName}" conflictResolution property "${timestampPropertyApiName}" must be a scalar timestamp backed by this datasource.`,
+        path: [
+          "datasources",
+          index,
+          "conflictResolution",
+          "timestampPropertyApiName",
+        ],
+      },
+    );
+  }
+
+  for (const ds of derivedDatasources) {
+    validateDerivedDatasource(objectDef, apiName, ds, collector);
+  }
+
+  return hasEditsOnly ? true : objectDef.editsEnabled;
 }
 
 type ValidationResult = { type: "valid" } | { type: "invalid"; reason: string };
@@ -342,7 +499,7 @@ function validateInterfaceImplProperty(
     };
   }
   const propertyType = getInterfacePropertyTypeType(type);
-  if (JSON.stringify(propertyType) !== JSON.stringify(objProp?.type)) {
+  if (!propertyTypesMatch(propertyType, objProp.type)) {
     return {
       type: "invalid",
       reason: `Object property type does not match the interface property it is mapped to. Interface Property: ${apiName}, objectProperty: ${mappedObjectProp}`,
@@ -386,33 +543,45 @@ function validateDerivedDatasource(
   objectDef: ObjectTypeDefinition,
   objectTypeApiName: string,
   datasource: ObjectTypeDatasourceDefinition_derived,
+  collector: MakerValidationIssueCollector,
 ) {
   // there should be at least one link
-  invariant(
+  collector.check(
     datasource.linkDefinition.length > 0,
     `Derived datasource for object '${objectDef.apiName}' must have at least one link.`,
   );
 
-  // all of the links references should exist
-  datasource.linkDefinition.forEach((link) => {
-    const linkApiName = link.linkType.apiName;
-    invariant(
-      ontologyDefinition[OntologyEntityTypeEnum.LINK_TYPE][linkApiName] !==
-        undefined ||
-        importedTypes[OntologyEntityTypeEnum.LINK_TYPE][linkApiName] !==
-          undefined,
-      `Link type '${linkApiName}' used in derived datasource for object '${objectDef.apiName}' is not defined.`,
+  const missingLinks = datasource.linkDefinition.filter(
+    ({ linkType }) =>
+      ontologyDefinition[OntologyEntityTypeEnum.LINK_TYPE][linkType.apiName] ===
+        undefined &&
+      importedTypes[OntologyEntityTypeEnum.LINK_TYPE][linkType.apiName] ===
+        undefined,
+  );
+  missingLinks.forEach(({ linkType }) => {
+    collector.check(
+      false,
+      `Link type '${linkType.apiName}' used in derived datasource for object '${objectDef.apiName}' is not defined.`,
     );
   });
 
-  // all of the properties references on the source object should exist
-  Object.keys(datasource.propertyMapping).forEach((prop) => {
-    invariant(
-      objectDef.properties?.[prop] !== undefined,
+  const missingProperties = Object.keys(datasource.propertyMapping).filter(
+    (prop) => objectDef.properties?.[prop] === undefined,
+  );
+  missingProperties.forEach((prop) => {
+    collector.check(
+      false,
       `Property '${prop}' used in derived datasource for object '${objectDef.apiName}' is not defined.`,
     );
   });
 
+  // Skip dependent checks, but let the caller validate the other datasources.
+  if (
+    datasource.linkDefinition.length === 0 ||
+    missingLinks.length > 0 ||
+    missingProperties.length > 0
+  )
+    return;
   const isLinkedProperties =
     typeof Object.values(datasource.propertyMapping)[0] === "string";
   const { targetObjectApiName } = resolveDerivedPropertyLinks(
@@ -425,6 +594,7 @@ function validateDerivedDatasource(
       objectDef,
       objectTypeApiName,
       targetObjectApiName,
+      collector,
     );
   } else {
     validateAggregations(
@@ -432,6 +602,7 @@ function validateDerivedDatasource(
       objectDef,
       objectTypeApiName,
       targetObjectApiName,
+      collector,
     );
   }
 }
@@ -471,6 +642,7 @@ function validateLinkedProperties(
   objectDef: ObjectTypeDefinition,
   objectTypeApiName: string,
   targetObjectApiName: string,
+  collector: MakerValidationIssueCollector,
 ) {
   const foreignProperties = Object.values(
     datasource.propertyMapping,
@@ -482,7 +654,7 @@ function validateLinkedProperties(
     objectTypeApiName,
   );
   foreignProperties.forEach((prop) => {
-    invariant(
+    collector.check(
       hasProperty(prop),
       `Property '${prop}' on object '${apiName}' is not defined`,
     );
@@ -494,6 +666,7 @@ function validateAggregations(
   objectDef: ObjectTypeDefinition,
   objectTypeApiName: string,
   targetObjectApiName: string,
+  collector: MakerValidationIssueCollector,
 ) {
   const props = datasource.propertyMapping as Record<
     string,
@@ -508,12 +681,12 @@ function validateAggregations(
       case "collectList":
       case "collectSet":
         // property's type is collectible
-        invariant(
+        collector.check(
           isCollectible(property),
           `Property '${propName}' on object '${objectDef.apiName}' is not collectible`,
         );
         // limit <= 100
-        invariant(
+        collector.check(
           agg.limit <= 100,
           `[Error] Limit for collection '${propName}' on object '${objectDef.apiName}' is greater than 100`,
         );
@@ -521,7 +694,7 @@ function validateAggregations(
       case "avg":
       case "sum":
         // property's type is numeric
-        invariant(
+        collector.check(
           isNumeric(property.type),
           `Property '${propName}' on object '${objectDef.apiName}' is not numeric`,
         );
@@ -531,7 +704,7 @@ function validateAggregations(
       case "approximateCardinality":
       case "exactCardinality":
         // property's type is primitive
-        invariant(
+        collector.check(
           isPrimitive(property.type),
           `Property '${propName}' on object '${objectDef.apiName}' is not primitive`,
         );
@@ -554,7 +727,7 @@ function validateAggregations(
         objectDef,
         objectTypeApiName,
       );
-      invariant(
+      collector.check(
         hasProperty(foreignProperty),
         `Property '${foreignProperty}' on object '${apiName}' is not defined`,
       );

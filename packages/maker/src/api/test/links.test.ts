@@ -32,12 +32,59 @@ import { type InterfaceType } from "../interface/InterfaceType.js";
 import type { UserLinkTypeStatus } from "../links/LinkType.js";
 import type { ObjectType } from "../object/ObjectType.js";
 import type { ObjectTypeStatus } from "../object/ObjectTypeStatus.js";
+import { createLinkDefinition, expectValidationIssues } from "./testUtils.js";
 
 describe("Link Types", () => {
   beforeEach(async () => {
     await defineOntology("com.palantir.", () => {}, undefined);
   });
   describe("Object Links", () => {
+    it.each(["one", "many"] as const)(
+      "collects %s link issues without registering or replacing invalid definitions",
+      (side) => {
+        const definition = createLinkDefinition(side);
+        const source = "one" in definition ? definition.one : definition.many;
+        source.metadata.apiName = "invalid-name";
+        definition.toMany.metadata = {
+          apiName: "also-invalid",
+          displayName: "a".repeat(1_001),
+        };
+        expectValidationIssues(
+          () => defineLink(definition),
+          [
+            { code: "invalid_api_name", path: [side, "metadata", "apiName"] },
+            {
+              code: "invalid_api_name",
+              path: ["toMany", "metadata", "apiName"],
+            },
+            "displayName",
+          ],
+        );
+        expect(
+          getOntologyDefinition()[OntologyEntityTypeEnum.LINK_TYPE],
+        ).toEqual({});
+
+        source.metadata.apiName = "targets";
+        definition.toMany.metadata = {
+          apiName: "sources",
+          displayName: "Sources",
+        };
+        const registered = defineLink(definition);
+        source.metadata.apiName = "invalid-name";
+        expectValidationIssues(
+          () => defineLink(definition),
+          [
+            { code: "duplicate_definition", path: ["apiName"] },
+            { code: "invalid_api_name", path: [side, "metadata", "apiName"] },
+          ],
+        );
+        expect(
+          getOntologyDefinition()[OntologyEntityTypeEnum.LINK_TYPE]
+            .sourceToTarget,
+        ).toBe(registered);
+      },
+    );
+
     describe("status compatibility", () => {
       const deprecatedObject = {
         type: "deprecated",
@@ -313,45 +360,13 @@ describe("Link Types", () => {
     });
 
     it("does not allow duplicate link API names", () => {
-      const sourceObject = defineObject({
-        titlePropertyApiName: "id",
-        apiName: "sourceObject",
-        displayName: "Source Object",
-        pluralDisplayName: "Source Objects",
-        primaryKeyPropertyApiName: "id",
-        properties: { id: { type: "string" } },
-      });
-
-      const otherObject = defineObject({
-        titlePropertyApiName: "id",
-        apiName: "otherObject",
-        displayName: "Other Object",
-        pluralDisplayName: "Other Objects",
-        primaryKeyPropertyApiName: "id",
-        properties: {
-          id: { type: "string" },
-          objectId: { type: "string" },
-        },
-      });
-
-      const defineDuplicateLink = () =>
-        defineLink({
-          apiName: "objectToOtherObject",
-          one: {
-            object: sourceObject,
-            metadata: { apiName: "sourceObjects" },
-          },
-          toMany: {
-            object: otherObject,
-            metadata: { apiName: "otherObjects" },
-          },
-          manyForeignKeyProperty: "objectId",
-        });
+      const definition = createLinkDefinition("one");
+      const defineDuplicateLink = () => defineLink(definition);
 
       defineDuplicateLink();
 
       expect(defineDuplicateLink).toThrowError(
-        "Link type with apiName objectToOtherObject is already defined",
+        "Link type with apiName sourceToTarget is already defined",
       );
     });
 
@@ -734,6 +749,69 @@ describe("Link Types", () => {
       expect(dumpOntologyFullMetadata().ontology).toMatchSnapshot();
     });
 
+    it.each([
+      {
+        name: "matches normalized decimal keys",
+        imported: false,
+        foreignType: "decimal",
+        matches: true,
+      },
+      {
+        name: "accepts missing bounds in legacy imported keys",
+        imported: true,
+        foreignType: { type: "decimal", precision: 12, scale: 4 },
+        matches: true,
+      },
+      {
+        name: "rejects conflicting decimal bounds",
+        imported: false,
+        foreignType: { type: "decimal", precision: 12, scale: 4 },
+        matches: false,
+      },
+    ] as const)("$name", ({ imported, foreignType, matches }) => {
+      const invoiceDefinition = {
+        apiName: "invoice",
+        displayName: "Invoice",
+        pluralDisplayName: "Invoices",
+        primaryKeyPropertyApiName: "id",
+        titlePropertyApiName: "id",
+        properties: { id: { type: "decimal" as const } },
+      };
+      const invoice = imported
+        ? ({
+            ...invoiceDefinition,
+            __type: OntologyEntityTypeEnum.OBJECT_TYPE,
+            apiName: "com.other.Invoice",
+            properties: [{ apiName: "id", displayName: "Id", type: "decimal" }],
+          } satisfies ObjectType)
+        : defineObject(invoiceDefinition);
+      if ("__type" in invoice) importOntologyEntity(invoice);
+      const line = defineObject({
+        apiName: "line",
+        displayName: "Line",
+        pluralDisplayName: "Lines",
+        primaryKeyPropertyApiName: "id",
+        titlePropertyApiName: "id",
+        properties: {
+          id: { type: "string" },
+          invoiceId: { type: foreignType },
+        },
+      });
+      defineLink({
+        apiName: "invoiceLines",
+        one: { object: invoice, metadata: { apiName: "lines" } },
+        toMany: { object: line, metadata: { apiName: "invoice" } },
+        manyForeignKeyProperty: "invoiceId",
+      });
+      if (matches) {
+        expect(() => dumpOntologyFullMetadata()).not.toThrow();
+      } else {
+        expect(() => dumpOntologyFullMetadata()).toThrow(
+          "type mismatch between the one side's primary key and the foreign key",
+        );
+      }
+    });
+
     it("Minimal link definitions are properly defined", () => {
       const object = defineObject({
         titlePropertyApiName: "bar",
@@ -775,7 +853,7 @@ describe("Link Types", () => {
   });
 
   describe("ILTs", () => {
-    it("validates metadata before adding an interface link", () => {
+    it("collects duplicate and metadata issues before adding an interface link", () => {
       const from = defineInterface({ apiName: "Example" });
       expect(() =>
         defineInterfaceLinkConstraint({
@@ -788,6 +866,22 @@ describe("Link Types", () => {
         'Interface "com.palantir.Example", link "com.palantir.related": description',
       );
       expect(from.links).toEqual([]);
+
+      const definition = {
+        apiName: "related",
+        from,
+        toMany: "com.palantir.Other",
+      };
+      defineInterfaceLinkConstraint(definition);
+      expectValidationIssues(
+        () =>
+          defineInterfaceLinkConstraint({
+            ...definition,
+            description: "a".repeat(100_000),
+          }),
+        ["description", { code: "duplicate_definition", path: ["apiName"] }],
+      );
+      expect(from.links).toHaveLength(1);
     });
 
     let a: InterfaceType;

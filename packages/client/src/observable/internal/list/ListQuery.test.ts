@@ -25,11 +25,13 @@ import {
 import type { SetupServer } from "@osdk/shared.test";
 import {
   FauxFoundry,
+  msw,
   ontologies,
   startNodeApiServer,
   stubData,
 } from "@osdk/shared.test";
 import chalk from "chalk";
+import pDefer from "p-defer";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { Client } from "../../../Client.js";
@@ -1269,7 +1271,7 @@ describe("ListQuery pivotTo tests", () => {
   });
 });
 
-describe("ListQuery shared query autoFetchMore tests", () => {
+describe("ListQuery shared query tests", () => {
   let client: Client;
   let apiServer: SetupServer;
   let fauxFoundry: FauxFoundry;
@@ -1293,6 +1295,159 @@ describe("ListQuery shared query autoFetchMore tests", () => {
   beforeEach(() => {
     apiServer.resetHandlers();
     store = new Store(client);
+  });
+
+  it("keeps RDP results loading until their response arrives after a plain query", async () => {
+    const dataStore = fauxFoundry.getDefaultDataStore();
+    dataStore.clear();
+    dataStore.registerObject(Employee, {
+      $apiName: "Employee",
+      employeeId: 1,
+      fullName: "Alice",
+      leadId: 1,
+    });
+    const rdpResponse = pDefer<void>();
+    apiServer.use(
+      msw.http.post("*/loadObjects", async ({ request }) => {
+        if ((await request.clone().text()).includes('"derivedName"')) {
+          await rdpResponse.promise;
+        }
+      }),
+    );
+
+    const plain = mockListSubCallback();
+    const rdp = mockListSubCallback();
+    defer(store.lists.observe({ type: Employee }, plain));
+    defer(
+      store.lists.observe(
+        {
+          type: Employee,
+          withProperties: {
+            derivedName: (base) =>
+              base.pivotTo("lead").selectProperty("fullName"),
+          },
+        },
+        rdp,
+      ),
+    );
+
+    let loaded;
+    try {
+      await waitForPayload(plain, (payload) => payload.status === "loaded");
+      expect(rdp.next).toHaveBeenCalled();
+      for (const [pending] of rdp.next.mock.calls) {
+        expect(pending?.status).toBe("loading");
+        expect(
+          pending?.resolvedList?.some((object) => object == null),
+        ).not.toBe(true);
+      }
+    } finally {
+      rdpResponse.resolve();
+      loaded = await waitForPayload(
+        rdp,
+        (payload) =>
+          payload.status === "loaded" && payload.resolvedList?.[0] != null,
+      );
+    }
+    expect(loaded.resolvedList).toMatchObject([
+      { employeeId: 1, derivedName: "Alice" },
+    ]);
+  });
+
+  it("recovers a failed list fetch for current and new subscribers", async () => {
+    setupTodos(fauxFoundry, 5);
+    const first = mockListSubCallback();
+    const firstSubscription = store.lists.observe({ type: Todo }, first);
+    defer(firstSubscription);
+    // First fetch loaded successfully
+    const loaded = await waitForPayload(
+      first,
+      (payload) => payload?.status === "loaded",
+    );
+    expect(loaded?.resolvedList).toHaveLength(5);
+
+    // Second fetch errors
+    apiServer.use(
+      msw.http.post("*/loadObjects", () =>
+        msw.HttpResponse.json({}, { status: 500 }),
+      ),
+    );
+    await firstSubscription.query.revalidate(true);
+    const failed = await waitForPayload(
+      first,
+      (payload) => payload?.status === "error",
+    );
+    expect(failed?.resolvedList).toEqual(loaded?.resolvedList);
+    expect(failed?.error).toBeInstanceOf(Error);
+    expect(failed?.error).toHaveProperty("statusCode", 500);
+    expect(store.getValue(firstSubscription.query.cacheKey)?.error).toBe(
+      failed?.error,
+    );
+    // A terminal error would close the shared stream and block later refetch results.
+    expect(first.error).not.toHaveBeenCalled();
+
+    // Third fetch should be successful and the query should recover
+    apiServer.resetHandlers();
+    const retry = firstSubscription.query.revalidate(true);
+    const loading = await waitForPayload(
+      first,
+      (payload) =>
+        payload?.status === "loading" && payload.error === failed?.error,
+    );
+    expect(loading?.error).toBe(failed?.error);
+    expect(loading?.resolvedList).toEqual(loaded?.resolvedList);
+    await retry;
+    const recovered = await waitForPayload(
+      first,
+      (payload) => payload?.status === "loaded",
+    );
+    expect(recovered?.resolvedList).toHaveLength(5);
+    expect(recovered?.error).toBeUndefined();
+    expect(
+      store.getValue(firstSubscription.query.cacheKey)?.error,
+    ).toBeUndefined();
+
+    // A second subscriber should see successful results
+    const second = mockListSubCallback();
+    defer(store.lists.observe({ type: Todo }, second));
+    const shared = await waitForPayload(
+      second,
+      (payload) => payload?.status === "loaded",
+    );
+    expect(shared?.resolvedList).toHaveLength(5);
+  });
+
+  it("recovers a failed list when a second subscriber mounts", async () => {
+    setupTodos(fauxFoundry, 5);
+    const options = { type: Todo, dedupeInterval: 0 };
+    const first = mockListSubCallback();
+    const firstSubscription = store.lists.observe(options, first);
+    defer(firstSubscription);
+    await waitForPayload(first, (payload) => payload?.status === "loaded");
+
+    apiServer.use(
+      msw.http.post("*/loadObjects", () =>
+        msw.HttpResponse.json({}, { status: 500 }),
+      ),
+    );
+    await firstSubscription.query.revalidate(true);
+    await waitForPayload(first, (payload) => payload?.status === "error");
+
+    // Second subscriber mounts successfully
+    apiServer.resetHandlers();
+    const second = mockListSubCallback();
+    defer(store.lists.observe(options, second));
+    const recovered = await waitForPayload(
+      second,
+      (payload) => payload?.status === "loaded",
+    );
+    expect(recovered?.resolvedList).toHaveLength(5);
+    expect(second.error).not.toHaveBeenCalled();
+    const secondPayload = await waitForPayload(
+      first,
+      (payload) => payload?.status === "loaded",
+    );
+    expect(secondPayload?.resolvedList).toHaveLength(5);
   });
 
   it("shared query: plain subscriber first, autoFetchMore second", async () => {

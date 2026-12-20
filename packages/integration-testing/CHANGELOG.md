@@ -1,5 +1,82 @@
 # @osdk/integration-testing
 
+## 0.22.0
+
+### Minor Changes
+
+- a05f806: Fix `createIntegrationServer` crashing when object types in the ontology metadata have no `implementsInterfaces` fields
+
+### Patch Changes
+
+- Updated dependencies [9ba9a8a]
+- Updated dependencies [b19c572]
+- Updated dependencies [d0cfd63]
+  - @osdk/client@2.105.0
+  - @osdk/api@2.105.0
+
+## 0.21.0
+
+### Minor Changes
+
+- 1fb1034: Add admin user seeding through `AdminSeedBuilder` and `createFoundrySeed`, including selection of the current user.
+
+  Rename the ontology seed helpers to `createOntologySeedWithMetadata` and `OntologySeed*`. The original exports remain available as deprecated aliases.
+
+  Use the new ontology seed exports in the seed compiler and integration-testing client. The integration-testing client now requires `@osdk/seed-helpers` 0.34.0 or later within 0.x.
+
+### Patch Changes
+
+- Updated dependencies [a5bdff2]
+- Updated dependencies [9a1c66b]
+- Updated dependencies [7a3917d]
+  - @osdk/api@2.95.0
+  - @osdk/client@2.95.0
+  - @osdk/generator-converters.preview@0.67.0
+  - @osdk/unit-testing@1.1.0
+
+## 0.20.0
+
+### Minor Changes
+
+- ee1136a: Less noisy logging for non-imported interface types
+
+### Patch Changes
+
+- Updated dependencies [4ebde4f]
+  - @osdk/client@2.94.0
+  - @osdk/api@2.94.0
+
+## 0.19.0
+
+### Patch Changes
+
+- Updated dependencies [749af7f]
+- Updated dependencies [3282ead]
+  - @osdk/api@2.92.0
+  - @osdk/generator-converters.preview@0.66.0
+  - @osdk/client@2.92.0
+  - @osdk/unit-testing@1.1.0
+
+## 0.18.0
+
+### Minor Changes
+
+- 7fd2775: Declare generated experimental ontology metadata as `unknown` without importing `@osdk/foundry.ontologies` or adding a generated dependency. Integration-testing also accepts metadata as `unknown`, avoiding type mismatches between platform SDK versions.
+
+### Patch Changes
+
+- Updated dependencies [5fade0a]
+- Updated dependencies [a37fdfc]
+- Updated dependencies [5d80e0f]
+- Updated dependencies [0bcfdc9]
+- Updated dependencies [f1a74a8]
+- Updated dependencies [2e21fee]
+- Updated dependencies [a37fdfc]
+  - @osdk/client@2.91.0
+  - @osdk/generator-converters.preview@0.65.0
+  - @osdk/api@2.91.0
+  - @osdk/unit-testing@1.1.0
+
 ## 0.17.0
 
 ### Minor Changes

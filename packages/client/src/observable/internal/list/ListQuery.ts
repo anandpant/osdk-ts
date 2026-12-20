@@ -45,7 +45,7 @@ import type { BatchContext } from "../BatchContext.js";
 import { type CacheKey } from "../CacheKey.js";
 import type { Canonical } from "../Canonical.js";
 import { type Changes, DEBUG_ONLY__changesToString } from "../Changes.js";
-import { getObjectTypesThatInvalidate } from "../getObjectTypesThatInvalidate.js";
+import { getInvalidationSet } from "../getInvalidationSet.js";
 import type { Entry } from "../Layer.js";
 import { API_NAME_IDX as OBJECT_API_NAME_IDX } from "../object/ObjectCacheKey.js";
 import type { OptimisticId } from "../OptimisticId.js";
@@ -102,7 +102,7 @@ export abstract class ListQuery extends BaseListQuery<
   #pivotIntersectApplied = false;
 
   // The actual type of objects this query returns, resolved on first fetch
-  // via getObjectTypesThatInvalidate. For simple queries this equals apiName.
+  // via getInvalidationSet. For simple queries this equals apiName.
   // For transformed queries (e.g. link traversal) it may differ -- e.g.
   // Employee.pivotTo(Office) has apiName "Employee" but fetches Office objects.
   #fetchedObjectType: string | undefined;
@@ -236,14 +236,13 @@ export abstract class ListQuery extends BaseListQuery<
 
     if (needsResultType) {
       const wireObjectSet = getWireObjectSet(this.#objectSet);
-      const { resultType, invalidationSet } =
-        await getObjectTypesThatInvalidate(
-          this.store.client[additionalContext],
-          wireObjectSet,
-        );
+      const { resultType, objectInvalidationSet } = await getInvalidationSet(
+        this.store.client[additionalContext],
+        wireObjectSet,
+      );
 
       this.#updateFetchedObjectType(resultType.apiName);
-      this.#rdpInvalidationSet = invalidationSet;
+      this.#rdpInvalidationSet = objectInvalidationSet;
 
       if (
         Object.keys(this.#orderBy).length > 0 &&
@@ -306,13 +305,12 @@ export abstract class ListQuery extends BaseListQuery<
     if (this.#fetchedObjectType == null) {
       try {
         const wireObjectSet = getWireObjectSet(this.#objectSet);
-        const { resultType, invalidationSet } =
-          await getObjectTypesThatInvalidate(
-            this.store.client[additionalContext],
-            wireObjectSet,
-          );
+        const { resultType, objectInvalidationSet } = await getInvalidationSet(
+          this.store.client[additionalContext],
+          wireObjectSet,
+        );
         this.#updateFetchedObjectType(resultType.apiName);
-        this.#rdpInvalidationSet = invalidationSet;
+        this.#rdpInvalidationSet = objectInvalidationSet;
       } catch {
         this.#updateFetchedObjectType(this.apiName);
       }
@@ -352,25 +350,14 @@ export abstract class ListQuery extends BaseListQuery<
     };
   }
 
-  /**
-   * Handle fetch errors by setting appropriate error state and notifying subscribers
-   */
   protected handleFetchError(
     error: unknown,
-    _status: Status,
+    status: Status,
     batch: BatchContext,
   ): Entry<ListCacheKey> {
     this.logger?.error("error", error);
-    this.store.subjects.get(this.cacheKey).error(error);
 
-    // We don't call super.handleFetchError because ListQuery has special error handling
-    // but we still use writeToStore to create a properly structured Entry
-    const existingTotalCount = batch.read(this.cacheKey)?.value?.totalCount;
-    return this.writeToStore(
-      { data: [], totalCount: existingTotalCount },
-      "error",
-      batch,
-    );
+    return super.handleFetchError(error, status, batch);
   }
 
   /**
@@ -381,12 +368,15 @@ export abstract class ListQuery extends BaseListQuery<
    * implementation checks).
    */
   // oxlint-disable-next-line require-await -- intentionally async: returns a Promise to satisfy its declared/contract type; no await needed
-  async revalidateObjectType(objectType: string): Promise<boolean> {
+  async revalidateObjectType(
+    objectOrInterfaceDef: ObjectOrInterfaceDefinition,
+  ): Promise<boolean> {
+    const { apiName } = objectOrInterfaceDef;
     return (
-      this.apiName === objectType ||
+      this.apiName === apiName ||
       (this.#fetchedObjectType != null &&
-        this.#fetchedObjectType === objectType) ||
-      (this.#rdpInvalidationSet?.has(objectType) ?? false)
+        this.#fetchedObjectType === apiName) ||
+      (this.#rdpInvalidationSet?.has(apiName) ?? false)
     );
   }
 
@@ -397,11 +387,11 @@ export abstract class ListQuery extends BaseListQuery<
     data: Osdk.Instance<any>[],
   ): Promise<Osdk.Instance<any>[]>;
 
-  invalidateObjectType = async (
-    objectType: string,
+  invalidateObjectOrInterfaceType = async (
+    objectOrInterfaceDef: ObjectOrInterfaceDefinition,
     changes: Changes | undefined,
   ): Promise<void> => {
-    if (await this.revalidateObjectType(objectType)) {
+    if (await this.revalidateObjectType(objectOrInterfaceDef)) {
       changes?.modified.add(this.cacheKey);
       return this.revalidate(true);
     }
@@ -478,12 +468,14 @@ export abstract class ListQuery extends BaseListQuery<
           );
           // deal with the modified objects
           for (const obj of membership.modified) {
-            const key = this.store.objects.getCacheKey(obj, this.rdpConfig);
-            if (!existingList.has(key)) {
-              // object is new to the list
-              toAdd.add(obj);
-            }
+            toAdd.add(obj);
           }
+          const { keys, hasMissingObjects } =
+            this.store.objects.getAvailableCacheKeys(
+              toAdd,
+              this.rdpConfig,
+              batch,
+            );
 
           // anything thats been deleted can be removed, so start there
           const keysToRemove = new Set<CacheKey>(changes.deleted);
@@ -493,17 +485,24 @@ export abstract class ListQuery extends BaseListQuery<
             );
           }
           const newList = reconcileListChanges(existingList, {
-            keysToInsert: Array.from(toAdd, (obj) =>
-              this.store.objects.getCacheKey(obj, this.rdpConfig),
-            ),
+            keysToInsert: Array.from(keys).filter((key) => {
+              // object is new to the list
+              return !existingList.has(key);
+            }),
             keysToRemove,
           });
+          const requiresRefresh =
+            membership.needsRevalidation || hasMissingObjects;
 
           // If we got purely strict matches we can just update the list and move
           // on with our lives. But if we got sorta matches, then we need to revalidate
           // the list so we preemptively set it to loading to avoid thrashing the store.
           const status =
-            optimisticId || membership.hasUncertainMatches
+            (this.pendingFetch != null &&
+              existingEntry?.status === "loading") ||
+            requiresRefresh ||
+            optimisticId ||
+            membership.hasUncertainMatches
               ? "loading"
               : "loaded";
 
@@ -516,11 +515,11 @@ export abstract class ListQuery extends BaseListQuery<
             { type: "clientOrdered" },
             existingEntry?.value?.totalCount,
           );
-          return membership.needsRevalidation;
+          return requiresRefresh;
         },
       );
 
-      if (needsRevalidation) {
+      if (needsRevalidation && !optimisticId) {
         return this.revalidate(true);
       }
       return undefined;

@@ -17,6 +17,7 @@
 import type {
   BaseType as IrBaseType,
   InterfacePropertyTypeType,
+  MarkingType,
   Type,
 } from "@osdk/client.unstable";
 import type {
@@ -236,7 +237,9 @@ export function typeToMarketplaceObjectPropertyType(
     }
 
     default:
-      throw new Error(`Unknown property type: ${(type as any).type}`);
+      throw new Error(
+        `Unknown property type: ${(type as { type: unknown }).type}`,
+      );
   }
 }
 
@@ -400,7 +403,9 @@ export function typeToConcreteDataType(type: Type): ConcreteDataType {
     }
 
     default:
-      throw new Error(`Unknown property type: ${(type as any).type}`);
+      throw new Error(
+        `Unknown property type: ${(type as { type: unknown }).type}`,
+      );
   }
 }
 
@@ -584,6 +589,16 @@ export function typeToMarketplaceBaseType(type: Type | IrBaseType): BaseType {
       throw new Error("Union types are not supported in marketplace");
 
     default:
-      throw new Error(`Unknown property type: ${(type as any).type}`);
+      throw new Error(
+        `Unknown property type: ${(type as { type: unknown }).type}`,
+      );
   }
+}
+
+export function getMarkingType(type: Type): MarkingType | undefined {
+  if (type.type === "array") {
+    return getMarkingType(type.array.subtype);
+  }
+
+  return type.type === "marking" ? type.marking.markingType : undefined;
 }

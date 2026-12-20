@@ -28,7 +28,7 @@ import type {
   Status,
 } from "../../ObservableClient/common.js";
 import type { BatchContext } from "../BatchContext.js";
-import { type CacheKey, DEBUG_ONLY__cacheKeysToString } from "../CacheKey.js";
+import { DEBUG_ONLY__cacheKeysToString } from "../CacheKey.js";
 import type { Canonical } from "../Canonical.js";
 import { isObjectInstance } from "../isObjectInstance.js";
 import type { Entry } from "../Layer.js";
@@ -42,6 +42,7 @@ import type { ObjectUpdate } from "../types/ObjectUpdate.js";
 import { EMPTY_RDP_SET } from "../utils/rdpFieldOperations.js";
 import type {
   CollectionConnectableParams,
+  CollectionCacheKey,
   CollectionStorageData,
 } from "./BaseCollectionQuery.js";
 import { createCollectionConnectable } from "./createCollectionConnectable.js";
@@ -75,7 +76,7 @@ export interface BaseListQueryOptions extends CommonObserveOptions {
  * Provides common functionality for working with collections of objects
  */
 export abstract class BaseListQuery<
-  KEY extends CacheKey<any, CollectionStorageData, any, any>,
+  KEY extends CollectionCacheKey,
   PAYLOAD extends BaseListPayloadShape,
   O extends BaseListQueryOptions,
 > extends Query<KEY, PAYLOAD, O> {
@@ -121,6 +122,18 @@ export abstract class BaseListQuery<
    * @protected
    */
   protected pendingPageFetch?: Promise<void>;
+
+  #fetchedObjects = new WeakSet<ObjectCacheKey>();
+
+  get fetchedObjects(): WeakSet<ObjectCacheKey> {
+    return this.#fetchedObjects;
+  }
+
+  async waitForPendingPages(): Promise<void> {
+    while (this.pendingFetch || this.pendingPageFetch) {
+      await Promise.allSettled([this.pendingFetch, this.pendingPageFetch]);
+    }
+  }
 
   protected currentTotalCount?: string;
 
@@ -178,7 +191,10 @@ export abstract class BaseListQuery<
     const append = mode.type === "serverOrdered" && mode.append;
     objectCacheKeys = this.#retainReleaseAppend(batch, append, objectCacheKeys);
     if (mode.type === "clientOrdered") {
-      objectCacheKeys = this._sortCacheKeys(objectCacheKeys, batch);
+      objectCacheKeys = this.sortingStrategy.sortCacheKeys(
+        objectCacheKeys,
+        batch,
+      );
     }
     objectCacheKeys = removeDuplicates(objectCacheKeys, batch);
 
@@ -186,6 +202,9 @@ export abstract class BaseListQuery<
       { data: objectCacheKeys, totalCount },
       status,
       batch,
+      mode.type === "clientOrdered" && status === "loading"
+        ? batch.read(this.cacheKey)?.error
+        : undefined,
     );
   }
 
@@ -199,12 +218,13 @@ export abstract class BaseListQuery<
     data: CollectionStorageData,
     status: Status,
     batch: BatchContext,
+    error?: Error,
   ): Entry<KEY> {
     const entry = batch.read(this.cacheKey);
 
     if (entry && deepEqual(data, entry.value)) {
       // Check if both data AND status are the same
-      if (entry.status === status) {
+      if (entry.status === status && entry.error === error) {
         if (process.env.NODE_ENV !== "production") {
           this.logger
             ?.child({ methodName: "writeToStore" })
@@ -220,11 +240,13 @@ export abstract class BaseListQuery<
         this.logger
           ?.child({ methodName: "writeToStore" })
           .debug(
-            `Collection data was deep equal, just updating status from ${entry.status} to ${status}`,
+            entry.status === status
+              ? "Collection data was deep equal, just updating error"
+              : `Collection data was deep equal, just updating status from ${entry.status} to ${status}${entry.error === error ? "" : " and error"}`,
           );
       }
       // Keep the same value but update status and lastUpdated
-      const statusOnly = batch.write(this.cacheKey, entry.value, status);
+      const statusOnly = batch.write(this.cacheKey, entry.value, status, error);
 
       this.registerCacheChanges(batch);
       return statusOnly;
@@ -239,7 +261,7 @@ export abstract class BaseListQuery<
         );
     }
 
-    const ret = batch.write(this.cacheKey, data, status);
+    const ret = batch.write(this.cacheKey, data, status, error);
     this.registerCacheChanges(batch);
     return ret;
   }
@@ -292,6 +314,7 @@ export abstract class BaseListQuery<
   }
 
   _dispose(): void {
+    this.#fetchedObjects = new WeakSet();
     this.store.batch({}, (batch) => {
       const entry = batch.read(this.cacheKey);
       if (entry) {
@@ -317,6 +340,7 @@ export abstract class BaseListQuery<
       fetchMore: this.fetchMore,
       hasMore: this.nextPageToken != null,
       status: params.status,
+      ...(params.error === undefined ? {} : { error: params.error }),
       lastUpdated: params.lastUpdated,
       totalCount: params.totalCount,
     } as unknown as PAYLOAD; // Type assertion needed since we don't know exact subtype
@@ -343,6 +367,7 @@ export abstract class BaseListQuery<
    * @override Reset pagination state before a fetch
    */
   protected _preFetch(): void {
+    this.#fetchedObjects = new WeakSet();
     this.nextPageToken = undefined;
     super._preFetch();
   }
@@ -534,13 +559,17 @@ export abstract class BaseListQuery<
           this.includeAllBaseObjectProperties,
         );
 
-        return this._updateList(
+        const updatedList = this._updateList(
           objectKeys,
           finalStatus,
           batch,
           { type: "serverOrdered", append },
           this.currentTotalCount,
         );
+        for (const key of objectKeys) {
+          this.#fetchedObjects.add(key);
+        }
+        return updatedList;
       });
 
       return retVal;
@@ -585,98 +614,16 @@ export abstract class BaseListQuery<
    * @returns The updated entry with error status
    */
   protected handleFetchError(
-    _error: unknown,
+    error: unknown,
     _status: Status,
     batch: BatchContext,
   ): Entry<KEY> {
-    const existingTotalCount = batch.read(this.cacheKey)?.value?.totalCount;
+    const existingValue = batch.read(this.cacheKey)?.value;
     return this.writeToStore(
-      { data: [], totalCount: existingTotalCount },
+      existingValue ?? { data: [] },
       "error",
       batch,
-    );
-  }
-
-  /**
-   * Sort the collection items using the configured sorting strategy
-   * @param objectCacheKeys - The cache keys to sort
-   * @param batch - The batch context
-   * @returns Sorted array of cache keys
-   */
-  protected _sortCacheKeys(
-    objectCacheKeys: ObjectCacheKey[],
-    batch: BatchContext,
-  ): ObjectCacheKey[] {
-    return this.sortingStrategy.sortCacheKeys(objectCacheKeys, batch);
-  }
-
-  /**
-   * Unified method for updating collection data in the store
-   * Handles storing, sorting, deduplication, and reference counting
-   *
-   * @param items - Either object cache keys or object instances to update
-   * @param options - Configuration options for the update
-   * @param batch - The batch context to use
-   * @returns The updated entry
-   */
-  protected updateCollection<T extends ObjectCacheKey | Osdk.Instance<any>>(
-    items: T[],
-    options: {
-      append?: boolean;
-      status: Status;
-    },
-    batch: BatchContext,
-  ): Entry<KEY> {
-    if (process.env.NODE_ENV !== "production") {
-      const logger =
-        process.env.NODE_ENV !== "production"
-          ? this.logger?.child({ methodName: "updateCollection" })
-          : this.logger;
-
-      logger?.debug(
-        `{status: ${options.status}, append: ${options.append}}`,
-        JSON.stringify(items, null, 2),
-      );
-    }
-
-    // Step 1: Convert items to object cache keys if needed
-    let objectCacheKeys: ObjectCacheKey[];
-
-    if (items.length === 0) {
-      objectCacheKeys = [];
-    } else if (isObjectInstance(items[0])) {
-      // Items are object instances, need to store them first
-      objectCacheKeys = this.store.objects.storeOsdkInstances(
-        items as Array<Osdk.Instance<any>>,
-        batch,
-        this.rdpConfig,
-        this.selectFieldSet,
-        this.includeAllBaseObjectProperties,
-      );
-    } else {
-      // Items are already cache keys
-      objectCacheKeys = items as ObjectCacheKey[];
-    }
-
-    // Step 2: Handle retain/release/append logic
-    objectCacheKeys = this.#retainReleaseAppend(
-      batch,
-      options.append ?? false,
-      objectCacheKeys,
-    );
-
-    // Step 3: Sort using the configured sorting strategy
-    objectCacheKeys = this._sortCacheKeys(objectCacheKeys, batch);
-
-    // Step 4: Remove duplicates
-    objectCacheKeys = removeDuplicates(objectCacheKeys, batch);
-
-    // Step 5: Write to store
-    const existingTotalCount = batch.read(this.cacheKey)?.value?.totalCount;
-    return this.writeToStore(
-      { data: objectCacheKeys, totalCount: existingTotalCount },
-      options.status,
-      batch,
+      error instanceof Error ? error : new Error(String(error)),
     );
   }
 

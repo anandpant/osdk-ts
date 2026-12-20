@@ -16,10 +16,12 @@
 
 import type {
   ActionTypeBlockDataV2,
+  FunctionDiscovery,
   MarketplaceActionTypeMetadata,
   ObjectTypeDatasource,
   ObjectTypeDatasourceDefinition,
   OntologyIrAllowedParameterValues,
+  OntologyIrLabelledValue,
   OntologyIrStructFieldBaseParameterType,
   Parameter,
   ParameterId,
@@ -27,18 +29,7 @@ import type {
   Section,
   SectionId,
 } from "@osdk/client.unstable";
-import type {
-  IAnonymousCustomDataType,
-  IDataType,
-  IFunctionCustomDataType,
-  IInterfaceDataType,
-  IInterfaceObjectSetDataType,
-  IListDataType,
-  IObjectDataType,
-  IObjectSetDataType,
-  IOptionalDataType,
-  ISetDataType,
-} from "@osdk/generator-converters.ontologyir";
+import type { IDiscoveredFunction } from "@osdk/generator-converters.ontologyir";
 import { isInjectedRuntimeInput } from "@osdk/generator-converters.ontologyir";
 import type {
   ActionParameter,
@@ -46,11 +37,11 @@ import type {
   ActionParameterType,
   ActionParameterValidation,
   ActionType,
-  InterfaceType,
+  ObjectTypeDatasourceMarkingConstraints,
+  OntologyDefinition,
 } from "@osdk/maker";
 import {
   extractAllowedValuesFromActionParameterType,
-  getOntologyDefinition,
   isActionParameterTypePrimitive,
   uppercaseFirstLetter,
 } from "@osdk/maker";
@@ -66,6 +57,7 @@ import {
 } from "./convertActionParameters.js";
 import { convertActionSections } from "./convertActionSections.js";
 import { convertActionValidation } from "./convertActionValidation.js";
+import { interfacePropertyWireRid } from "./convertInterfacePropertyType.js";
 import { flattenInterface } from "./convertObject.js";
 import { getFormContentOrdering } from "./getFormContentOrdering.js";
 
@@ -75,6 +67,7 @@ export function buildDatasource(
   ridGenerator: OntologyRidGenerator,
   classificationMarkingGroupName?: string,
   mandatoryMarkingGroupName?: string,
+  markingConstraints?: ObjectTypeDatasourceMarkingConstraints,
 ): ObjectTypeDatasource {
   const needsSecurity =
     classificationMarkingGroupName !== undefined ||
@@ -85,11 +78,14 @@ export function buildDatasource(
         classificationConstraint: classificationMarkingGroupName
           ? {
               markings: [classificationMarkingGroupName],
+              allowEmptyMarkings: markingConstraints?.cbac?.allowEmptyMarkings,
             }
           : undefined,
         markingConstraint: mandatoryMarkingGroupName
           ? {
               markingIds: [mandatoryMarkingGroupName],
+              allowEmptyMarkings:
+                markingConstraints?.mandatory?.allowEmptyMarkings,
             }
           : undefined,
       }
@@ -108,6 +104,7 @@ export function buildDatasource(
 export function convertAction(
   action: ActionType,
   ridGenerator: OntologyRidGenerator,
+  ontologies: OntologyDefinition[],
   functionsIr?: FunctionsIr,
 ): ActionTypeBlockDataV2 | undefined {
   if (action.rules.map((rule) => rule.type === "functionRule").some((v) => v)) {
@@ -140,24 +137,31 @@ export function convertAction(
     parameterIds[uuid] = p.id;
   });
 
-  const ontologyDefinition = getOntologyDefinition();
-
   // Helper function to convert interface property values from API names to RIDs
-  const convertInterfacePropertyValuesToRids = (
-    interfacePropertyValues: Record<string, any>,
-    allParentInterfaces: Array<InterfaceType>,
-  ): Record<string, any> => {
-    const result: Record<string, any> = {};
+  const convertInterfacePropertyValuesToRids = <T>(
+    interfacePropertyValues: Record<string, T>,
+    interfaceApiName: string,
+  ): Record<string, T> => {
+    const target = ontologies.find((ontology) =>
+      Object.hasOwn(ontology.INTERFACE_TYPE, interfaceApiName),
+    )?.INTERFACE_TYPE[interfaceApiName];
+    invariant(
+      target,
+      `Unknown interface "${interfaceApiName}" in action "${action.apiName}"`,
+    );
+    const allParentInterfaces = flattenInterface(target, new Set());
+    const result: Record<string, T> = {};
     for (const [apiName, value] of Object.entries(interfacePropertyValues)) {
       const parentInterface = allParentInterfaces.find(
         (maybeSourceParent) =>
           maybeSourceParent.propertiesV3[apiName] !== undefined,
       );
       if (parentInterface) {
-        // check for IDP first
-        const rid = ridGenerator.generateInterfacePropertyTypeRid(
+        const rid = interfacePropertyWireRid(
+          parentInterface.propertiesV3[apiName],
           apiName,
           parentInterface.apiName,
+          ridGenerator,
         );
         result[rid] = value;
       } else {
@@ -170,21 +174,17 @@ export function convertAction(
           sptRid,
           `Could not find SPT RID for property "${apiName}" used in action logic rule`,
         );
-        const iptRid = sptRid.replace(
-          "shared-property-type",
-          "interface-property-type",
-        );
-        result[iptRid] = value;
+        result[ridGenerator.generateIptRidFromSptRid(sptRid)] = value;
       }
     }
     return result;
   };
 
   // Helper function to convert shared property values from API names to RIDs
-  const convertSharedPropertyValuesToRids = (
-    sharedPropertyValues: Record<string, any>,
-  ): Record<string, any> => {
-    const result: Record<string, any> = {};
+  const convertSharedPropertyValuesToRids = <T>(
+    sharedPropertyValues: Record<string, T>,
+  ): Record<string, T> => {
+    const result: Record<string, T> = {};
     for (const [apiName, value] of Object.entries(sharedPropertyValues)) {
       const rid = ridGenerator.generateSptRid(apiName);
       result[rid] = value;
@@ -217,12 +217,6 @@ export function convertAction(
           // Convert logic rules with proper RID mappings
           rules: action.rules.map((rule) => {
             if (rule.type === "addInterfaceRule") {
-              const interfaceAndParents = flattenInterface(
-                ontologyDefinition.INTERFACE_TYPE[
-                  rule.addInterfaceRule.interfaceApiName
-                ],
-                new Set(),
-              );
               return {
                 type: "addInterfaceRule",
                 addInterfaceRule: {
@@ -232,7 +226,7 @@ export function convertAction(
                   objectType: rule.addInterfaceRule.objectTypeParameter,
                   interfacePropertyValues: convertInterfacePropertyValuesToRids(
                     rule.addInterfaceRule.interfacePropertyValues,
-                    interfaceAndParents,
+                    rule.addInterfaceRule.interfaceApiName,
                   ),
                   sharedPropertyValues: convertSharedPropertyValuesToRids(
                     rule.addInterfaceRule.sharedPropertyValues,
@@ -242,13 +236,6 @@ export function convertAction(
                 },
               };
             } else if (rule.type === "modifyInterfaceRule") {
-              const interfaceAndParents = flattenInterface(
-                ontologyDefinition.INTERFACE_TYPE[
-                  rule.modifyInterfaceRule.interfaceApiName
-                ],
-                new Set(),
-              );
-
               return {
                 type: "modifyInterfaceRule",
                 modifyInterfaceRule: {
@@ -256,7 +243,7 @@ export function convertAction(
                     rule.modifyInterfaceRule.interfaceObjectToModifyParameter,
                   interfacePropertyValues: convertInterfacePropertyValuesToRids(
                     rule.modifyInterfaceRule.interfacePropertyValues,
-                    interfaceAndParents,
+                    rule.modifyInterfaceRule.interfaceApiName,
                   ),
                   sharedPropertyValues: convertSharedPropertyValuesToRids(
                     rule.modifyInterfaceRule.sharedPropertyValues,
@@ -332,7 +319,7 @@ export function convertAction(
               };
             }
             // Pass through other rule types unchanged
-            return rule as any;
+            return rule;
           }),
         },
         validation: actionValidation,
@@ -351,13 +338,10 @@ export function convertAction(
 }
 
 function convertFunctionBackedAction(
-  actionInput: ActionType,
+  action: ActionType,
   ridGenerator: OntologyRidGenerator,
   functionsIr: FunctionsIr,
 ): ActionTypeBlockDataV2 {
-  let action: ActionType = actionInput;
-
-  // The placeholder functionRid holds the function's API name
   const rule = action.rules[0];
   invariant(
     rule.type === "functionRule",
@@ -373,83 +357,13 @@ function convertFunctionBackedAction(
     `Function "${functionName}" not found in functions IR`,
   );
 
-  const functionInputValues: Record<
-    string,
-    { type: "parameterId"; parameterId: string }
-  > = {};
-  const parameterOrdering: string[] = [];
-  const syntheticParameters: ActionParameter[] = [];
-
-  for (const input of discoveredFunction.inputs) {
-    if (
-      input.dataType.type === "ontologyEdit" ||
-      isInjectedRuntimeInput(input.dataType)
-    )
-      continue;
-
-    const paramId = input.name;
-    parameterOrdering.push(paramId);
-    functionInputValues[paramId] = {
-      type: "parameterId",
-      parameterId: paramId,
-    };
-
-    const paramType = dataTypeToActionParameterType(
-      input.dataType,
-      discoveredFunction.customTypes,
-    );
-    const structFieldValidations = dataTypeToActionStructFieldValidations(
-      input.dataType,
-      discoveredFunction.customTypes,
-    );
-    const listTypes = [
-      ...Object.values(PRIMITIVE_LIST_TYPES),
-      "geohashList",
-      "objectReferenceList",
-      "interfaceReferenceList",
-      "structList",
-    ];
-
-    const parameterTypeName =
-      typeof paramType === "string" ? paramType : paramType.type;
-
-    syntheticParameters.push({
-      id: paramId,
-      displayName: uppercaseFirstLetter(paramId),
-      type: paramType,
-      validation: {
-        required: listTypes.includes(parameterTypeName)
-          ? {
-              listLength: {},
-            }
-          : (input.required ?? true),
-        defaultVisibility: "editable",
-        allowedValues: dataTypeToActionParameterAllowedValues(
-          input.dataType,
-          paramType,
-        ),
-        ...(structFieldValidations == null ? {} : { structFieldValidations }),
-      },
-    });
-  }
-
-  action = {
-    ...action,
-    parameters: syntheticParameters,
-    entities: {
-      affectedObjectTypes: Object.keys(
-        discoveredFunction.ontologyProvenance?.editedObjects ?? {},
-      ),
-      affectedLinkTypes: [],
-      affectedInterfaceTypes: Object.keys(
-        discoveredFunction.ontologyProvenance?.editedInterfaces ?? {},
-      ),
-      typeGroups: [],
-    },
-  };
-
   const actionParameters = convertActionParameters(action, ridGenerator);
-  const functionRid = `ri.function-registry.main.function.${functionName}`;
+  const actionSections = convertActionSections(action, ridGenerator);
+  const parameterOrdering =
+    action.parameterOrdering ?? (action.parameters ?? []).map((p) => p.id);
+  const functionRid =
+    discoveredFunction.externalMetadata?.functionRid ??
+    `ri.function-registry.main.function.${functionName}`;
 
   return {
     actionType: {
@@ -460,8 +374,10 @@ function convertFunctionBackedAction(
               type: "functionRule",
               functionRule: {
                 functionRid,
-                functionVersion: "0.1.0",
-                functionInputValues,
+                functionVersion:
+                  discoveredFunction.externalMetadata?.functionVersion ??
+                  "0.1.0",
+                functionInputValues: rule.functionRule.functionInputValues,
                 customExecutionMode: null,
                 experimentalDeclarativeEditInformation: null,
               },
@@ -489,87 +405,118 @@ function convertFunctionBackedAction(
         ridGenerator,
         parameterOrdering,
         actionParameters,
-        {},
+        actionSections,
       ),
     },
     parameterIds: {},
   };
 }
 
+export function isFunctionBackedActionInput(
+  dataType: FunctionDiscovery.DataType,
+): boolean {
+  return dataType.type !== "ontologyEdit" && !isInjectedRuntimeInput(dataType);
+}
+
+export function createFunctionBackedActionParameter(
+  input: IDiscoveredFunction["inputs"][number],
+  customTypes: Record<string, unknown>,
+): ActionParameter {
+  const paramType = dataTypeToActionParameterType(input.dataType, customTypes);
+  const structFieldValidations = dataTypeToActionStructFieldValidations(
+    input.dataType,
+    customTypes,
+  );
+  const listTypes = [
+    ...Object.values(PRIMITIVE_LIST_TYPES),
+    "geohashList",
+    "objectReferenceList",
+    "interfaceReferenceList",
+    "structList",
+  ];
+  const parameterTypeName =
+    typeof paramType === "string" ? paramType : paramType.type;
+
+  return {
+    id: input.name,
+    displayName: uppercaseFirstLetter(input.name),
+    type: paramType,
+    validation: {
+      required: listTypes.includes(parameterTypeName)
+        ? { listLength: {} }
+        : (input.required ?? true),
+      defaultVisibility: "editable",
+      allowedValues: dataTypeToActionParameterAllowedValues(
+        input.dataType,
+        paramType,
+      ),
+      ...(structFieldValidations == null ? {} : { structFieldValidations }),
+    },
+  };
+}
+
 export function dataTypeToActionParameterType(
-  dataType: IDataType,
+  dataType: FunctionDiscovery.DataType,
   customTypes: Record<string, unknown> = {},
 ): ActionParameter["type"] {
   switch (dataType.type) {
     case "object": {
-      const objectData = dataType as IObjectDataType;
       return {
         type: "objectReference",
         objectReference: {
-          objectTypeId: objectData.object.objectTypeId,
+          objectTypeId: dataType.object.objectTypeId,
           maybeCreateObjectOption: null,
         },
       };
     }
     case "objectSet": {
-      const objectSetData = dataType as IObjectSetDataType;
       return {
         type: "objectSetRid",
         objectSetRid: {
-          objectTypeId: objectSetData.objectSet.objectTypeId,
+          objectTypeId: dataType.objectSet.objectTypeId,
         },
       };
     }
     case "interface": {
-      const interfaceData = dataType as IInterfaceDataType;
       return {
         type: "interfaceReference",
         interfaceReference: {
-          interfaceTypeRid: interfaceData.interface.interfaceTypeRid,
+          interfaceTypeRid: dataType.interface.interfaceTypeRid,
         },
       };
     }
     case "interfaceObjectSet": {
-      const interfaceData = dataType as IInterfaceObjectSetDataType;
       return {
         type: "interfaceReferenceList",
         interfaceReferenceList: {
-          interfaceTypeRid: interfaceData.interfaceObjectSet.interfaceTypeRid,
+          interfaceTypeRid: dataType.interfaceObjectSet.interfaceTypeRid,
         },
       };
     }
     case "list": {
-      const listData = dataType as IListDataType;
       return dataTypeToActionParameterListType(
-        listData.list.elementsType,
+        dataType.list.elementsType,
         customTypes,
       );
     }
     case "set": {
-      const setData = dataType as ISetDataType;
       return dataTypeToActionParameterListType(
-        setData.set.elementsType,
+        dataType.set.elementsType,
         customTypes,
       );
     }
     case "optionalType": {
-      const optionalData = dataType as IOptionalDataType;
       return dataTypeToActionParameterType(
-        optionalData.optionalType.wrappedType,
+        dataType.optionalType.wrappedType,
         customTypes,
       );
     }
     case "anonymousCustomType": {
-      const anonymousData = dataType as IAnonymousCustomDataType;
-      return dataTypeToActionStructType(
-        anonymousData.anonymousCustomType,
-        false,
-      );
+      return dataTypeToActionStructType(dataType.anonymousCustomType, false);
     }
     case "functionCustomType": {
-      const customTypeData = dataType as IFunctionCustomDataType;
       return dataTypeToActionStructType(
-        getFunctionCustomType(customTypeData.functionCustomType, customTypes),
+        getFunctionCustomType(dataType.functionCustomType, customTypes),
         false,
       );
     }
@@ -602,42 +549,37 @@ const PRIMITIVE_LIST_TYPES: Record<string, ActionParameter["type"]> = {
 };
 
 function dataTypeToActionParameterListType(
-  elementType: IDataType,
+  elementType: FunctionDiscovery.DataType,
   customTypes: Record<string, unknown>,
 ): ActionParameter["type"] {
   if (elementType.type === "object") {
-    const objectData = elementType as IObjectDataType;
     return {
       type: "objectReferenceList",
       objectReferenceList: {
-        objectTypeId: objectData.object.objectTypeId,
+        objectTypeId: elementType.object.objectTypeId,
       },
     };
   }
   if (elementType.type === "interface") {
-    const interfaceData = elementType as IInterfaceDataType;
     return {
       type: "interfaceReferenceList",
       interfaceReferenceList: {
-        interfaceTypeRid: interfaceData.interface.interfaceTypeRid,
+        interfaceTypeRid: elementType.interface.interfaceTypeRid,
       },
     };
   }
   if (elementType.type === "optionalType") {
-    const optionalData = elementType as IOptionalDataType;
     return dataTypeToActionParameterListType(
-      optionalData.optionalType.wrappedType,
+      elementType.optionalType.wrappedType,
       customTypes,
     );
   }
   if (elementType.type === "anonymousCustomType") {
-    const anonymousData = elementType as IAnonymousCustomDataType;
-    return dataTypeToActionStructType(anonymousData.anonymousCustomType, true);
+    return dataTypeToActionStructType(elementType.anonymousCustomType, true);
   }
   if (elementType.type === "functionCustomType") {
-    const customTypeData = elementType as IFunctionCustomDataType;
     return dataTypeToActionStructType(
-      getFunctionCustomType(customTypeData.functionCustomType, customTypes),
+      getFunctionCustomType(elementType.functionCustomType, customTypes),
       true,
     );
   }
@@ -656,7 +598,7 @@ function dataTypeToActionParameterListType(
 
 interface IFunctionCustomTypeShape {
   fieldMetadata?: Record<string, { required?: boolean }> | null;
-  fields: Record<string, IDataType>;
+  fields: Record<string, FunctionDiscovery.DataType>;
 }
 
 function isFunctionCustomTypeShape(
@@ -706,7 +648,7 @@ function dataTypeToActionStructType(
 }
 
 function dataTypeToActionStructFieldType(
-  dataType: IDataType,
+  dataType: FunctionDiscovery.DataType,
 ): OntologyIrStructFieldBaseParameterType {
   switch (dataType.type) {
     case "boolean":
@@ -724,20 +666,16 @@ function dataTypeToActionStructFieldType(
     case "date":
       return { type: "date", date: {} };
     case "object": {
-      const objectData = dataType as IObjectDataType;
       return {
         type: "objectReference",
         objectReference: {
-          objectTypeId: objectData.object.objectTypeId,
+          objectTypeId: dataType.object.objectTypeId,
           maybeCreateObjectOption: null,
         },
       };
     }
     case "optionalType": {
-      const optionalData = dataType as IOptionalDataType;
-      return dataTypeToActionStructFieldType(
-        optionalData.optionalType.wrappedType,
-      );
+      return dataTypeToActionStructFieldType(dataType.optionalType.wrappedType);
     }
     default:
       throw new Error(
@@ -747,16 +685,15 @@ function dataTypeToActionStructFieldType(
 }
 
 function geoShapeToActionParameterType(
-  dataType: IDataType,
+  dataType: FunctionDiscovery.DataType_geoShape,
 ): "geohash" | "geoshape" {
-  const geoShape = dataType.geoShape as
-    | { subType?: { type?: string } | null }
-    | undefined;
-  return geoShape?.subType?.type === "geoPoint" ? "geohash" : "geoshape";
+  return dataType.geoShape.subType?.type === "geoPoint"
+    ? "geohash"
+    : "geoshape";
 }
 
 export function dataTypeToActionParameterAllowedValues(
-  dataType: IDataType,
+  dataType: FunctionDiscovery.DataType,
   parameterType: ActionParameter["type"],
 ): ActionParameterAllowedValues {
   const unwrappedDataType = unwrapFunctionInputDataType(dataType);
@@ -780,7 +717,7 @@ export function dataTypeToActionParameterAllowedValues(
 }
 
 export function dataTypeToActionStructFieldValidations(
-  dataType: IDataType,
+  dataType: FunctionDiscovery.DataType,
   customTypes: Record<string, unknown>,
 ):
   | NonNullable<ActionParameter["validation"]["structFieldValidations"]>
@@ -788,11 +725,10 @@ export function dataTypeToActionStructFieldValidations(
   const unwrappedDataType = unwrapFunctionInputDataType(dataType);
   let customType: IFunctionCustomTypeShape | undefined;
   if (unwrappedDataType.type === "anonymousCustomType") {
-    customType = (unwrappedDataType as IAnonymousCustomDataType)
-      .anonymousCustomType;
+    customType = unwrappedDataType.anonymousCustomType;
   } else if (unwrappedDataType.type === "functionCustomType") {
     customType = getFunctionCustomType(
-      (unwrappedDataType as IFunctionCustomDataType).functionCustomType,
+      unwrappedDataType.functionCustomType,
       customTypes,
     );
   }
@@ -812,20 +748,16 @@ export function dataTypeToActionStructFieldValidations(
   );
 }
 
-function unwrapFunctionInputDataType(dataType: IDataType): IDataType {
+function unwrapFunctionInputDataType(
+  dataType: FunctionDiscovery.DataType,
+): FunctionDiscovery.DataType {
   switch (dataType.type) {
     case "optionalType":
-      return unwrapFunctionInputDataType(
-        (dataType as IOptionalDataType).optionalType.wrappedType,
-      );
+      return unwrapFunctionInputDataType(dataType.optionalType.wrappedType);
     case "list":
-      return unwrapFunctionInputDataType(
-        (dataType as IListDataType).list.elementsType,
-      );
+      return unwrapFunctionInputDataType(dataType.list.elementsType);
     case "set":
-      return unwrapFunctionInputDataType(
-        (dataType as ISetDataType).set.elementsType,
-      );
+      return unwrapFunctionInputDataType(dataType.set.elementsType);
     default:
       return dataType;
   }
@@ -887,6 +819,9 @@ function buildActionMetadata(
     rid: ridGenerator.generateRidForActionType(action.apiName),
     version: "",
     apiName: action.apiName,
+    ...(action.isolationSettings !== undefined && {
+      isolationSettings: action.isolationSettings,
+    }),
     notificationSettings: {
       renderingSettings: {
         type: "anyNotificationRenderingCanFail" as const,
@@ -932,9 +867,9 @@ function buildActionMetadata(
 
 // Helper function to convert allowed value option values with ObjectTypeId conversion
 function convertAllowedValueOptionValue(
-  value: any,
+  value: OntologyIrLabelledValue["value"],
   ridGenerator: OntologyRidGenerator,
-): any {
+): OntologyIrLabelledValue["value"] {
   if (value?.type === "objectType") {
     return {
       type: "objectType",
@@ -1090,16 +1025,78 @@ export function extractAllowedValues(
           group: {},
         },
       };
-    default:
-      const k: Partial<OntologyIrAllowedParameterValues["type"]> =
-        allowedValues.type;
+    case "objectQuery":
       return {
-        type: k,
-        [k]: {
-          type: k,
-          [k]: {},
+        type: "objectQuery",
+        objectQuery: { type: "objectQuery", objectQuery: {} },
+      };
+    case "interfaceObjectQuery":
+      return {
+        type: "interfaceObjectQuery",
+        interfaceObjectQuery: {
+          type: "interfaceObjectQuery",
+          interfaceObjectQuery: {},
         },
-      } as unknown as OntologyIrAllowedParameterValues;
+      };
+    case "objectList":
+      return {
+        type: "objectList",
+        objectList: { type: "objectList", objectList: {} },
+      };
+    case "boolean":
+      return {
+        type: "boolean",
+        boolean: { type: "boolean", boolean: {} },
+      };
+    case "objectSetRid":
+      return {
+        type: "objectSetRid",
+        objectSetRid: { type: "objectSetRid", objectSetRid: {} },
+      };
+    case "attachment":
+      return {
+        type: "attachment",
+        attachment: { type: "attachment", attachment: {} },
+      };
+    case "cbacMarking":
+      return {
+        type: "cbacMarking",
+        cbacMarking: { type: "cbacMarking", cbacMarking: {} },
+      };
+    case "mandatoryMarking":
+      return {
+        type: "mandatoryMarking",
+        mandatoryMarking: { type: "mandatoryMarking", mandatoryMarking: {} },
+      };
+    case "mediaReference":
+      return {
+        type: "mediaReference",
+        mediaReference: { type: "mediaReference", mediaReference: {} },
+      };
+    case "timeSeriesReference":
+      return {
+        type: "timeSeriesReference",
+        timeSeriesReference: {
+          type: "timeSeriesReference",
+          timeSeriesReference: {},
+        },
+      };
+    case "geohash":
+      return {
+        type: "geohash",
+        geohash: { type: "geohash", geohash: {} },
+      };
+    case "geoshape":
+      return {
+        type: "geoshape",
+        geoshape: { type: "geoshape", geoshape: {} },
+      };
+    default: {
+      const exhaustive: never = allowedValues;
+      throw new Error(
+        `Unknown allowed values type: ${(exhaustive as { type: string }).type}`,
+      );
+    }
   }
 }
 

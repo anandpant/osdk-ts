@@ -28,9 +28,14 @@ import {
   importedTypes,
   ontologyDefinition,
 } from "../../api/defineOntology.js";
-import type { LinkType, UserLinkTypeStatus } from "../../api/links/LinkType.js";
+import type {
+  LinkType,
+  OneToManyLinkTypeDefinition,
+  UserLinkTypeStatus,
+} from "../../api/links/LinkType.js";
 import type { ObjectType } from "../../api/object/ObjectType.js";
 import type { ObjectTypeDefinition } from "../../api/object/ObjectTypeDefinition.js";
+import { propertyTypesMatch } from "../../api/properties/propertyTypesMatch.js";
 import { convertCardinality } from "./convertCardinality.js";
 
 export function convertLink(linkType: LinkType): OntologyIrLinkTypeBlockDataV2 {
@@ -41,9 +46,7 @@ export function convertLink(linkType: LinkType): OntologyIrLinkTypeBlockDataV2 {
     const { apiName: oneObjectApiName, object: oneObject } = getObject(
       linkType.one.object,
     );
-    const { apiName: toManyObjectApiName, object: toManyObject } = getObject(
-      linkType.toMany.object,
-    );
+    const { apiName: toManyObjectApiName } = getObject(linkType.toMany.object);
     definition = {
       type: "oneToMany",
       oneToMany: {
@@ -67,12 +70,8 @@ export function convertLink(linkType: LinkType): OntologyIrLinkTypeBlockDataV2 {
       },
     };
   } else if ("intermediaryObjectType" in linkType) {
-    const { apiName: manyObjectApiName, object: manyObject } = getObject(
-      linkType.many.object,
-    );
-    const { apiName: toManyObjectApiName, object: toManyObject } = getObject(
-      linkType.toMany.object,
-    );
+    const { apiName: manyObjectApiName } = getObject(linkType.many.object);
+    const { apiName: toManyObjectApiName } = getObject(linkType.toMany.object);
     definition = {
       type: "intermediary",
       intermediary: {
@@ -228,9 +227,7 @@ function validateLink(linkDefinition: LinkType) {
   }
 
   if ("one" in linkDefinition) {
-    const { apiName: oneObjectApiName, object: oneObject } = getObject(
-      linkDefinition.one.object,
-    );
+    const { object: oneObject } = getObject(linkDefinition.one.object);
     const { apiName: toManyObjectApiName, object: toManyObject } = getObject(
       linkDefinition.toMany.object,
     );
@@ -247,36 +244,35 @@ function validateLink(linkDefinition: LinkType) {
       `Top level link api names are expected to match the regex pattern ([a-z][a-z0-9\\-]*) ${linkDefinition.apiName} does not match`,
     );
 
+    const primaryKey = oneObject.properties?.find(
+      (p) => p.apiName === oneObject.primaryKeyPropertyApiName,
+    );
     const typesMatch =
-      foreignKey.type ===
-      oneObject.properties?.find(
-        (p) => p.apiName === oneObject.primaryKeyPropertyApiName,
-      )?.type;
+      primaryKey !== undefined &&
+      propertyTypesMatch(primaryKey.type, foreignKey.type);
     invariant(
       typesMatch,
       `Link ${linkDefinition.apiName} has type mismatch between the one side's primary key and the foreign key on the many side`,
     );
   }
   if ("intermediaryObjectType" in linkDefinition) {
-    const {
-      apiName: intermediaryObjectTypeApiName,
-      object: intermediaryObjectType,
-    } = getObject(linkDefinition.intermediaryObjectType);
+    const { apiName: intermediaryObjectTypeApiName } = getObject(
+      linkDefinition.intermediaryObjectType,
+    );
     const { apiName: manyObjectApiName, object: manyObject } = getObject(
       linkDefinition.many.object,
     );
-    const { apiName: toManyObjectApiName, object: toManyObject } = getObject(
+    const { apiName: toManyObjectApiName } = getObject(
       linkDefinition.toMany.object,
     );
 
-    const {
-      apiName: manyIntermediaryOneObjectApiName,
-      object: manyIntermediaryOneObject,
-    } = getObject((linkDefinition.many.linkToIntermediary as any).one.object);
-    const {
-      apiName: manyIntermediaryToManyObjectApiName,
-      object: manyIntermediaryToManyObject,
-    } = getObject(linkDefinition.many.linkToIntermediary.toMany.object);
+    const { apiName: manyIntermediaryOneObjectApiName } = getObject(
+      (linkDefinition.many.linkToIntermediary as OneToManyLinkTypeDefinition)
+        .one.object,
+    );
+    const { apiName: manyIntermediaryToManyObjectApiName } = getObject(
+      linkDefinition.many.linkToIntermediary.toMany.object,
+    );
     invariant(
       "one" in linkDefinition.many.linkToIntermediary &&
         manyIntermediaryOneObjectApiName === manyObject.apiName &&
@@ -284,14 +280,13 @@ function validateLink(linkDefinition: LinkType) {
       `LinkTypeA ${linkDefinition.many.linkToIntermediary.apiName} must be a many to one link from intermediary object ${intermediaryObjectTypeApiName} to objectA ${manyObjectApiName}`,
     );
 
-    const {
-      apiName: toManyIntermediaryOneObjectApiName,
-      object: toManyIntermediaryOneObject,
-    } = getObject((linkDefinition.toMany.linkToIntermediary as any).one.object);
-    const {
-      apiName: toManyIntermediaryToManyObjectApiName,
-      object: toManyIntermediaryToManyObject,
-    } = getObject(linkDefinition.toMany.linkToIntermediary.toMany.object);
+    const { apiName: toManyIntermediaryOneObjectApiName } = getObject(
+      (linkDefinition.toMany.linkToIntermediary as OneToManyLinkTypeDefinition)
+        .one.object,
+    );
+    const { apiName: toManyIntermediaryToManyObjectApiName } = getObject(
+      linkDefinition.toMany.linkToIntermediary.toMany.object,
+    );
     invariant(
       "one" in linkDefinition.toMany.linkToIntermediary &&
         toManyIntermediaryOneObjectApiName === toManyObjectApiName &&

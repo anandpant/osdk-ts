@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { Custom } from "../types.js";
+import type { Custom, Dataset } from "../types.js";
 
 declare const process: {
   env: { TARGET: "browser" | "node" | undefined };
@@ -29,12 +29,23 @@ declare const process: {
 const custom: (alias: string) => Promise<Custom> =
   process.env.TARGET === "browser"
     ? async (alias) => {
-        const { customForBrowser } = await import("../customForBrowser.js");
+        const { customForBrowser } = await import("../browser/custom.js");
         return await customForBrowser(alias);
       }
     : async (alias) => {
         const { customForNode } = await import("../customForNode.js");
         return customForNode(alias);
+      };
+
+const dataset: (alias: string) => Promise<Dataset> =
+  process.env.TARGET === "browser"
+    ? async (alias) => {
+        const { datasetForBrowser } = await import("../browser/dataset.js");
+        return await datasetForBrowser(alias);
+      }
+    : async (alias) => {
+        const { dataset: datasetForNode } = await import("../dataset.js");
+        return datasetForNode(alias);
       };
 
 export const Aliases: {
@@ -45,8 +56,16 @@ export const Aliases: {
    * may change.
    */
   readonly custom: typeof custom;
+  /**
+   * Returns the resolved identifier for a dataset alias.
+   *
+   * @experimental Dataset aliases and the shape of this API are provisional and
+   * may change.
+   */
+  readonly dataset: typeof dataset;
 } = {
   custom,
+  dataset,
 };
 
-export type { Custom } from "../types.js";
+export type { Custom, Dataset } from "../types.js";

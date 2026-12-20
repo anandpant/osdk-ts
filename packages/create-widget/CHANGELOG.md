@@ -1,5 +1,123 @@
 # @osdk/create-widget
 
+## 3.107.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.107.0
+
+## 3.106.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.106.0
+
+## 3.105.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.105.0
+
+## 3.104.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.104.0
+
+## 3.103.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.103.0
+
+## 3.102.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.102.0
+
+## 3.101.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.101.0
+
+## 3.100.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.100.0
+
+## 3.99.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.99.0
+
+## 3.98.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.98.0
+
+## 3.97.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.97.0
+
+## 3.96.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.96.0
+
+## 3.95.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.95.0
+
+## 3.94.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.94.0
+
+## 3.93.0
+
+### Minor Changes
+
+- 2f414e9: Bump vite in create-app and create-widget templates to ^7.3.8 to patch the dev server remote code execution advisory (https://github.com/vitejs/vite/security/advisories/GHSA-p4f5-76q4-ffq7)
+
+### Patch Changes
+
+- @osdk/generator-utils@2.93.0
+
+## 3.92.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.92.0
+
+## 3.91.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.91.0
+
+## 3.90.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.90.0
+
+## 3.89.0
+
+### Patch Changes
+
+- @osdk/generator-utils@2.89.0
+
 ## 3.88.0
 
 ### Patch Changes

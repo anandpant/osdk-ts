@@ -16,15 +16,33 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { MakerValidationError } from "../../validation.js";
+import { OntologyEntityTypeEnum } from "../common/OntologyEntityTypeEnum.js";
 import { defineCreateObjectAction } from "../defineCreateObjectAction.js";
 import { defineDeleteObjectAction } from "../defineDeleteObjectAction.js";
 import { defineInterface } from "../defineInterface.js";
 import { defineLink } from "../defineLink.js";
 import { defineObject } from "../defineObject.js";
-import { defineOntology, dumpOntologyFullMetadata } from "../defineOntology.js";
+import {
+  defineOntology,
+  dumpOntologyFullMetadata,
+  getOntologyDefinition,
+} from "../defineOntology.js";
 import { defineSharedPropertyType } from "../defineSpt.js";
-import type { DerivedPropertyAggregation } from "../object/ObjectTypeDatasourceDefinition.js";
+import { importOntologyEntity } from "../importOntologyEntity.js";
+import type { InterfaceType } from "../interface/InterfaceType.js";
+import type {
+  DerivedPropertyAggregation,
+  ObjectTypeDatasourceDefinition_editsOnly,
+} from "../object/ObjectTypeDatasourceDefinition.js";
+import type { ObjectTypeDefinition } from "../object/ObjectTypeDefinition.js";
 import type { PropertyTypeTypeVector } from "../properties/PropertyTypeType.js";
+import type { SharedPropertyType } from "../properties/SharedPropertyType.js";
+import {
+  createObjectDefinition,
+  expectValidationIssues,
+  getObjectBlock,
+} from "./testUtils.js";
 
 const VECTOR: PropertyTypeTypeVector = {
   type: "vector",
@@ -36,6 +54,147 @@ describe("Object Types", () => {
   beforeEach(async () => {
     await defineOntology("com.palantir.", () => {}, undefined);
   });
+
+  it("collects independent issues without registering an invalid object", () => {
+    const definition = {
+      apiName: "Document",
+      displayName: "Document",
+      pluralDisplayName: "Documents",
+      titlePropertyApiName: "missingTitle",
+      primaryKeyPropertyApiName: "missingId",
+      properties: {
+        id: { type: "string" as const, includeEmptyBackingMediaSet: true },
+      },
+    };
+    expect(() => defineObject(definition)).toThrowError(MakerValidationError);
+    expect(() => defineObject(definition)).toThrowError(
+      expect.objectContaining({
+        issues: [
+          {
+            code: "validation_error",
+            message:
+              "Property id on object Document can only use includeEmptyBackingMediaSet when its type is mediaReference",
+            path: [],
+          },
+          {
+            code: "validation_error",
+            message:
+              "Title property missingTitle is not defined on object Document",
+            path: [],
+          },
+          {
+            code: "validation_error",
+            message:
+              "Primary key property missingId does not exist on object Document",
+            path: [],
+          },
+        ],
+      }),
+    );
+    expect(
+      getOntologyDefinition()[OntologyEntityTypeEnum.OBJECT_TYPE][
+        "com.palantir.Document"
+      ],
+    ).toBeUndefined();
+
+    expect(() =>
+      defineObject({
+        ...definition,
+        titlePropertyApiName: "id",
+        primaryKeyPropertyApiName: "id",
+        properties: { id: { type: "string" } },
+      }),
+    ).not.toThrow();
+  });
+
+  it("skips invalid datasource prerequisites while collecting other object issues", () => {
+    const link = defineLink({
+      apiName: "self",
+      many: {
+        object: "com.palantir.Document",
+        metadata: { apiName: "sources" },
+      },
+      toMany: {
+        object: "com.palantir.Document",
+        metadata: { apiName: "targets" },
+      },
+    });
+    expect(() =>
+      defineObject({
+        apiName: "Document",
+        displayName: "Document",
+        pluralDisplayName: "Documents",
+        description: "x".repeat(10001),
+        titlePropertyApiName: "missingTitle",
+        primaryKeyPropertyApiName: "id",
+        properties: { id: { type: "string" } },
+        datasources: [
+          {
+            type: "derived",
+            linkDefinition: [{ linkType: link }],
+            propertyMapping: { missingTotal: { type: "sum", property: "id" } },
+          },
+          {
+            type: "derived",
+            linkDefinition: [{ linkType: link }],
+            propertyMapping: { id: { type: "sum", property: "id" } },
+          },
+        ],
+      }),
+    ).toThrowError(
+      expect.objectContaining({
+        name: "MakerValidationError",
+        issues: [
+          expect.objectContaining({
+            message:
+              "Title property missingTitle is not defined on object Document",
+          }),
+          expect.objectContaining({
+            message:
+              "Property 'missingTotal' used in derived datasource for object 'Document' is not defined.",
+          }),
+          expect.objectContaining({
+            message: "Property 'id' on object 'Document' is not numeric",
+          }),
+          expect.objectContaining({
+            message: expect.stringContaining(
+              "description must be at most 10000",
+            ),
+          }),
+        ],
+      }),
+    );
+    expect(getOntologyDefinition()[OntologyEntityTypeEnum.OBJECT_TYPE]).toEqual(
+      {},
+    );
+  });
+
+  it.each([
+    { type: "mediaReference" as const },
+    { type: "string" as const, includeEmptyBackingMediaSet: true },
+  ])(
+    "rejects backing media markings without a generated media reference: %j",
+    (property) => {
+      expect(() =>
+        defineObject({
+          apiName: "Document",
+          displayName: "Document",
+          pluralDisplayName: "Documents",
+          primaryKeyPropertyApiName: "id",
+          titlePropertyApiName: "id",
+          properties: {
+            id: { type: "string" },
+            file: {
+              ...property,
+              backingMediaSetMarkings: { maxClassification: "CBAC" },
+            },
+          },
+        }),
+      ).toThrow(
+        "can only use backingMediaSetMarkings with includeEmptyBackingMediaSet on a mediaReference",
+      );
+    },
+  );
 
   it("allows an empty backing Media Set for a media reference property", () => {
     const object = defineObject({
@@ -98,7 +257,7 @@ describe("Object Types", () => {
         properties: { bar: { type: "string" } },
       });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Invalid API name foo_with_underscores. API names must match the regex /^(?=.{1,100}$)[a-zA-Z][a-zA-Z0-9]*(?:\\.[a-zA-Z0-9]+)*$/u.]`,
+      `[MakerValidationError: $["apiName"] [invalid_api_name] Invalid API name foo_with_underscores. API names must match the regex /^(?=.{1,100}$)[a-zA-Z][a-zA-Z0-9]*(?:\\.[a-zA-Z0-9]+)*$/u.]`,
     );
   });
   it("Fails if any property reference does not exist", () => {
@@ -122,7 +281,7 @@ describe("Object Types", () => {
         properties: { bar: { type: "string" } },
       });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Title property fizz is not defined on object foo]`,
+      `[MakerValidationError: [validation_error] Title property fizz is not defined on object foo]`,
     );
 
     expect(() => {
@@ -135,7 +294,7 @@ describe("Object Types", () => {
         properties: { bar: { type: "string" } },
       });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Primary key property fizz does not exist on object foo]`,
+      `[MakerValidationError: [validation_error] Primary key property fizz does not exist on object foo]`,
     );
 
     expect(() => {
@@ -159,7 +318,7 @@ describe("Object Types", () => {
         ],
       });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: \nOntology Definition Error: Object property mapped to interface does not exist. Object Property Mapped: fizz\n]`,
+      `[MakerValidationError: [validation_error] \nOntology Definition Error: Object property mapped to interface does not exist. Object Property Mapped: fizz\n]`,
     );
 
     expect(() => {
@@ -187,9 +346,258 @@ describe("Object Types", () => {
         ],
       });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: \nOntology Definition Error: Interface property com.palantir.fizz referenced in foo object does not exist\n]`,
+      `[MakerValidationError: [validation_error] \nOntology Definition Error: Interface property com.palantir.fizz referenced in foo object does not exist\n]`,
     );
   });
+
+  it("Validates decimal shorthand against resolved interface properties", () => {
+    const interfaceType = defineInterface({
+      apiName: "priceInterface",
+      properties: { id: { type: "decimal" } },
+    });
+    const objectType = defineObject({
+      apiName: "price",
+      displayName: "Price",
+      pluralDisplayName: "Prices",
+      primaryKeyPropertyApiName: "id",
+      titlePropertyApiName: "id",
+      properties: { id: { type: "decimal" } },
+      implementsInterfaces: [
+        {
+          implements: interfaceType,
+          propertyMapping: [{ interfaceProperty: "id", mapsTo: "id" }],
+        },
+      ],
+    });
+    expect(objectType.properties?.id.type).toEqual({
+      type: "decimal",
+      precision: 5,
+      scale: 2,
+    });
+  });
+
+  it("Uses the decimal SPT type for keys, titles, and interface properties despite conflicting authored bounds", () => {
+    const amount = defineSharedPropertyType({
+      apiName: "amount",
+      type: { type: "decimal", precision: 12, scale: 0 },
+    });
+    const interfaceType = defineInterface({
+      apiName: "priceInterface",
+      properties: { amount },
+    });
+    const objectType = defineObject({
+      apiName: "price",
+      displayName: "Price",
+      pluralDisplayName: "Prices",
+      primaryKeyPropertyApiName: "amount",
+      titlePropertyApiName: "amount",
+      properties: {
+        amount: {
+          type: { type: "decimal", precision: 10, scale: 2 },
+          sharedPropertyType: amount,
+        },
+      },
+      implementsInterfaces: [
+        {
+          implements: interfaceType,
+          propertyMapping: [
+            { interfaceProperty: amount.apiName, mapsTo: "amount" },
+          ],
+        },
+      ],
+    });
+    expect(objectType.properties?.amount.type).toEqual(amount.type);
+  });
+
+  it.each([
+    "decimal",
+    { type: "decimal" },
+    { type: "decimal", precision: 12 },
+    { type: "decimal", scale: 4 },
+  ] as const)(
+    "Rejects an imported decimal SPT with incomplete bounds: %j",
+    (type) => {
+      const amount: SharedPropertyType = {
+        __type: OntologyEntityTypeEnum.SHARED_PROPERTY_TYPE,
+        apiName: "com.example.amount",
+        nonNameSpacedApiName: "amount",
+        type,
+      };
+      importOntologyEntity(amount);
+      expect(() =>
+        defineObject({
+          apiName: "price",
+          displayName: "Price",
+          pluralDisplayName: "Prices",
+          primaryKeyPropertyApiName: "id",
+          titlePropertyApiName: "id",
+          properties: {
+            id: { type: "string" },
+            amount: {
+              type: { type: "decimal", precision: 12, scale: 4 },
+              sharedPropertyType: amount,
+            },
+          },
+        }),
+      ).toThrow(
+        'Decimal shared property type "com.example.amount" backing property "amount" on object "price" must specify both precision and scale. If this was imported, please regenerate the ontology import.',
+      );
+    },
+  );
+
+  it("Allows configured strings as primitive keys, titles, and interface properties", () => {
+    const options = {
+      isLongText: true,
+      supportsExactMatching: false,
+      supportsEfficientLeadingWildcard: true,
+      supportsFullTextRegex: true,
+      supportsPhonetic: true,
+      enableAsciiFolding: true,
+      analyzerOverride: {
+        type: "standardAnalyzer" as const,
+        standardAnalyzer: {},
+      },
+    };
+    const type = { type: "string" as const, ...options };
+    const label = defineSharedPropertyType({
+      apiName: "label",
+      type,
+      typeClasses: [],
+    });
+    const named = defineInterface({ apiName: "named", properties: { label } });
+    const objectType = defineObject({
+      apiName: "namedObject",
+      displayName: "Named object",
+      pluralDisplayName: "Named objects",
+      primaryKeyPropertyApiName: "id",
+      titlePropertyApiName: "label",
+      properties: {
+        id: { type, typeClasses: [] },
+        label: { type: "string", sharedPropertyType: label, typeClasses: [] },
+      },
+      implementsInterfaces: [
+        {
+          implements: named,
+          propertyMapping: [
+            { interfaceProperty: label.apiName, mapsTo: "label" },
+          ],
+        },
+      ],
+    });
+    const properties =
+      dumpOntologyFullMetadata().ontology.objectTypes[objectType.apiName]
+        .objectType.propertyTypes;
+    for (const property of ["id", "label"]) {
+      expect(properties[property].type).toMatchObject({
+        type: "string",
+        string: options,
+      });
+    }
+  });
+
+  it("Checks only known decimal bounds when implementing imported properties", () => {
+    const amount: SharedPropertyType = {
+      __type: OntologyEntityTypeEnum.SHARED_PROPERTY_TYPE,
+      apiName: "com.example.amount",
+      nonNameSpacedApiName: "amount",
+      type: { type: "decimal", precision: 12 },
+    };
+    importOntologyEntity(amount);
+    const importedInterface: InterfaceType = {
+      __type: OntologyEntityTypeEnum.INTERFACE_TYPE,
+      apiName: "com.example.Price",
+      actionTypeConstraints: [],
+      displayMetadata: {
+        displayName: "Price",
+        description: "",
+        icon: { type: "blueprint", blueprint: { color: "", locator: "" } },
+      },
+      status: { type: "active", active: {} },
+      searchable: false,
+      links: [],
+      extendsInterfaces: [],
+      propertiesV2: {},
+      propertiesV3: {
+        bare: { type: "decimal" },
+        reordered: { type: { type: "decimal", scale: 4, precision: 12 } },
+        amount: { sharedPropertyType: amount, required: true },
+      },
+    };
+    importOntologyEntity(importedInterface);
+    const definition = {
+      apiName: "price",
+      displayName: "Price",
+      pluralDisplayName: "Prices",
+      primaryKeyPropertyApiName: "id",
+      titlePropertyApiName: "id",
+      properties: {
+        id: { type: "string" },
+        bare: { type: "decimal" },
+        reordered: { type: { type: "decimal", precision: 12, scale: 4 } },
+        amount: { type: { type: "decimal", precision: 12, scale: 4 } },
+      },
+      implementsInterfaces: [
+        {
+          implements: importedInterface,
+          propertyMapping: [
+            { interfaceProperty: "bare", mapsTo: "bare" },
+            { interfaceProperty: "reordered", mapsTo: "reordered" },
+            { interfaceProperty: amount.apiName, mapsTo: "amount" },
+          ],
+        },
+      ],
+    } satisfies ObjectTypeDefinition;
+    const objectType = defineObject(definition);
+    expect(objectType.properties?.bare.type).toEqual({
+      type: "decimal",
+      precision: 5,
+      scale: 2,
+    });
+    expect(importedInterface.propertiesV3.bare).toEqual({ type: "decimal" });
+    expect(amount.type).toEqual({ type: "decimal", precision: 12 });
+    for (const type of [
+      { type: "decimal", precision: 13, scale: 4 },
+      { type: "decimal", precision: 12, scale: 5 },
+    ] as const) {
+      expect(() =>
+        defineObject({
+          ...definition,
+          apiName: "invalidPrice",
+          properties: { ...definition.properties, reordered: { type } },
+        }),
+      ).toThrow(
+        "Object property type does not match the interface property it is mapped to",
+      );
+    }
+  });
+
+  it.each(["id", "title"] as const)(
+    "Rejects an exotic SPT-backed %s despite primitive authored syntax",
+    (propertyApiName) => {
+      const location = defineSharedPropertyType({
+        apiName: "location",
+        type: "geopoint",
+      });
+      expect(() =>
+        defineObject({
+          apiName: "place",
+          displayName: "Place",
+          pluralDisplayName: "Places",
+          primaryKeyPropertyApiName: "id",
+          titlePropertyApiName: "title",
+          properties: {
+            id: { type: "string" },
+            title: { type: "string" },
+            [propertyApiName]: { type: "string", sharedPropertyType: location },
+          },
+        }),
+      ).toThrow(
+        propertyApiName === "id"
+          ? "Primary key property id can only be primitive types"
+          : "Title property title must be a primitive type",
+      );
+    },
+  );
 
   it("Allows inherited optional interface properties to be omitted", () => {
     const optionalProperty = defineSharedPropertyType({
@@ -295,7 +703,7 @@ describe("Object Types", () => {
       properties: { foo: spt },
     });
 
-    const object = defineObject({
+    defineObject({
       titlePropertyApiName: "bar",
       displayName: "Foo",
       pluralDisplayName: "Foo",
@@ -401,7 +809,7 @@ describe("Object Types", () => {
   });
 
   it("Explicit datasource definitions are properly defined", () => {
-    const datasetBackedObject = defineObject({
+    defineObject({
       titlePropertyApiName: "bar",
       displayName: "datasetBackedObject",
       pluralDisplayName: "datasetBackedObject",
@@ -411,7 +819,7 @@ describe("Object Types", () => {
       datasources: [{ type: "dataset" }],
     });
 
-    const streamBackedObjectNoRetention = defineObject({
+    defineObject({
       titlePropertyApiName: "fizz",
       displayName: "streamBackedObjectNoRetention",
       pluralDisplayName: "streamBackedObjectNoRetention",
@@ -421,7 +829,7 @@ describe("Object Types", () => {
       datasources: [{ type: "stream" }],
     });
 
-    const streamBackedObjectWithRetention = defineObject({
+    defineObject({
       titlePropertyApiName: "buzz",
       displayName: "streamBackedObjectWithRetention",
       pluralDisplayName: "streamBackedObjectWithRetention",
@@ -435,7 +843,7 @@ describe("Object Types", () => {
   });
 
   it("Restricted view datasources are properly defined", () => {
-    const object = defineObject({
+    defineObject({
       titlePropertyApiName: "bar",
       displayName: "Foo",
       pluralDisplayName: "Foo",
@@ -450,7 +858,7 @@ describe("Object Types", () => {
   });
 
   it("Edit only properties are properly defined", () => {
-    const object = defineObject({
+    defineObject({
       titlePropertyApiName: "bar",
       displayName: "Foo",
       pluralDisplayName: "Foo",
@@ -469,6 +877,66 @@ describe("Object Types", () => {
     expect(dumpOntologyFullMetadata()).toMatchSnapshot();
   });
 
+  it("Fails if markingConstraints.mandatory is set without a MANDATORY marking property", () => {
+    expect(() => {
+      defineObject({
+        titlePropertyApiName: "bar",
+        displayName: "Foo",
+        pluralDisplayName: "Foo",
+        apiName: "foo",
+        primaryKeyPropertyApiName: "bar",
+        properties: {
+          bar: { type: "string" },
+          classification: {
+            type: {
+              type: "marking",
+              markingType: "CBAC",
+              markingInputGroupName: "classificationGroup",
+            },
+          },
+        },
+        datasources: [
+          {
+            type: "dataset",
+            markingConstraints: { mandatory: { allowEmptyMarkings: true } },
+          },
+        ],
+      });
+    }).toThrowErrorMatchingInlineSnapshot(
+      `[MakerValidationError: [validation_error] Object "foo" sets datasource markingConstraints.mandatory but has no MANDATORY marking property. Add a MANDATORY marking property or remove markingConstraints.mandatory.]`,
+    );
+  });
+
+  it("Fails if markingConstraints.cbac is set without a CBAC marking property", () => {
+    expect(() => {
+      defineObject({
+        titlePropertyApiName: "bar",
+        displayName: "Foo",
+        pluralDisplayName: "Foo",
+        apiName: "foo",
+        primaryKeyPropertyApiName: "bar",
+        properties: {
+          bar: { type: "string" },
+          mandatory: {
+            type: {
+              type: "marking",
+              markingType: "MANDATORY",
+              markingInputGroupName: "mandatoryGroup",
+            },
+          },
+        },
+        datasources: [
+          {
+            type: "dataset",
+            markingConstraints: { cbac: { allowEmptyMarkings: true } },
+          },
+        ],
+      });
+    }).toThrowErrorMatchingInlineSnapshot(
+      `[MakerValidationError: [validation_error] Object "foo" sets datasource markingConstraints.cbac but has no CBAC marking property. Add a CBAC marking property or remove markingConstraints.cbac.]`,
+    );
+  });
+
   it("Fails if edit only property is primary key", () => {
     expect(() => {
       defineObject({
@@ -480,7 +948,7 @@ describe("Object Types", () => {
         properties: { bar: { type: "string", editOnly: true } },
       });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Primary key property bar on object foo cannot be edit-only]`,
+      `[MakerValidationError: [validation_error] Primary key property bar on object foo cannot be edit-only]`,
     );
   });
 
@@ -501,12 +969,12 @@ describe("Object Types", () => {
         ],
       }),
     ).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Retention period "bad retention period string" on object "buzz" is not a valid ISO 8601 duration string]`,
+      `[MakerValidationError: [validation_error] Retention period "bad retention period string" on object "buzz" is not a valid ISO 8601 duration string]`,
     );
   });
 
   it("Property-level datasources are properly defined", () => {
-    const exampleObject = defineObject({
+    defineObject({
       titlePropertyApiName: "bar",
       displayName: "exampleObject",
       pluralDisplayName: "exampleObject",
@@ -521,6 +989,31 @@ describe("Object Types", () => {
 
     expect(dumpOntologyFullMetadata()).toMatchSnapshot();
   });
+  it.each(["mediaReference", "geotimeSeries"] as const)(
+    "gives a %s property datasource a distinct name when the property shares the object's apiName",
+    async (type) => {
+      await defineOntology("", () => {}, undefined);
+      defineObject({
+        titlePropertyApiName: "bar",
+        displayName: "Fizz",
+        pluralDisplayName: "Fizzes",
+        apiName: "fizz",
+        primaryKeyPropertyApiName: "bar",
+        properties: {
+          fizz: { type },
+          buzz: { type },
+          bar: { type: "string" },
+        },
+      });
+
+      expect(
+        dumpOntologyFullMetadata().ontology.objectTypes.fizz.datasources.map(
+          (ds) => ds.datasourceName,
+        ),
+      ).toEqual(["fizz.fizz", "buzz", "fizz"]);
+    },
+  );
+
   it("Fails if a derived datasource added after defineObject maps a property not on the object", () => {
     const passenger = defineObject({
       displayName: "Passenger",
@@ -649,7 +1142,7 @@ describe("Object Types", () => {
         ],
       });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Property 'numPassengers' on object 'flight' is not collectible]`,
+      `[MakerValidationError: [validation_error] Property 'numPassengers' on object 'flight' is not collectible]`,
     );
     const flight = defineObject({
       displayName: "Flight",
@@ -730,7 +1223,7 @@ describe("Object Types", () => {
       },
     });
 
-    const obj_person = defineObject({
+    defineObject({
       displayName: "Person",
       pluralDisplayName: "Persons",
       description: "person",
@@ -858,7 +1351,7 @@ describe("Object Types", () => {
   });
 
   it("Default PSGs configurations are defined correctly", () => {
-    const obj = defineObject({
+    defineObject({
       displayName: "Person",
       pluralDisplayName: "Persons",
       description: "person",
@@ -889,7 +1382,7 @@ describe("Object Types", () => {
   });
 
   it("Complex PSGs configurations are defined correctly", () => {
-    const obj = defineObject({
+    defineObject({
       displayName: "Person",
       pluralDisplayName: "Persons",
       description: "person",
@@ -983,7 +1476,7 @@ describe("Object Types", () => {
         },
       ],
     });
-    const object = defineObject({
+    defineObject({
       titlePropertyApiName: "bar",
       displayName: "Foo",
       pluralDisplayName: "Foo",
@@ -1128,6 +1621,541 @@ describe("Object Types", () => {
         type: "none",
         none: {},
       });
+    });
+  });
+
+  describe("editsOnly datasources", () => {
+    function editsOnlyTaskDefinition(
+      overrides: Partial<ObjectTypeDefinition> = {},
+    ): ObjectTypeDefinition {
+      return createObjectDefinition({
+        permission: "publicProject",
+        datasources: [{ type: "editsOnly" }],
+        ...overrides,
+      });
+    }
+
+    it("emits editsOnly metadata with default primary-key PSG and defaults editsEnabled to true", () => {
+      const defined = defineObject(editsOnlyTaskDefinition());
+
+      expect(defined.editsEnabled).toBe(true);
+      expect(defined.datasources).toEqual([{ type: "editsOnly" }]);
+
+      const objectBlock = getObjectBlock("com.palantir.task");
+      expect(objectBlock.entityMetadata?.arePatchesEnabled).toBe(true);
+      expect(objectBlock.datasources).toMatchSnapshot();
+    });
+
+    it("serializes objectSecurityPolicy and propertySecurityGroups on editsOnly", () => {
+      defineObject(
+        editsOnlyTaskDefinition({
+          editsEnabled: true,
+          datasources: [
+            {
+              type: "editsOnly",
+              objectSecurityPolicy: {
+                name: "taskReaders",
+                granularPolicy: { type: "group", name: "taskReaders" },
+                appliedMarkings: { readerMarking: "MANDATORY" },
+              },
+              propertySecurityGroups: [
+                {
+                  name: "privateNotes",
+                  properties: ["privateNotes"],
+                  granularPolicy: {
+                    type: "group",
+                    name: "taskPrivilegedReaders",
+                  },
+                  appliedMarkings: { privateMarking: "CBAC" },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+
+      const objectBlock = getObjectBlock("com.palantir.task");
+      expect(objectBlock.datasources).toMatchSnapshot();
+    });
+
+    it("keeps derived properties separate from the editsOnly datasource", () => {
+      const project = defineObject(
+        createObjectDefinition({
+          apiName: "project",
+          displayName: "Project",
+          pluralDisplayName: "Projects",
+          titlePropertyApiName: "name",
+          properties: { id: { type: "string" }, name: { type: "string" } },
+        }),
+      );
+      const projectTasks = defineLink({
+        apiName: "projectTasks",
+        one: { object: project, metadata: { apiName: "project" } },
+        toMany: { object: "com.palantir.task", metadata: { apiName: "tasks" } },
+        manyForeignKeyProperty: "projectId",
+      });
+
+      defineObject(
+        editsOnlyTaskDefinition({
+          properties: {
+            id: { type: "string" },
+            title: { type: "string" },
+            projectId: { type: "string" },
+            projectName: { type: "string" },
+          },
+          datasources: [
+            { type: "editsOnly" },
+            {
+              type: "derived",
+              linkDefinition: [{ linkType: projectTasks }],
+              propertyMapping: { projectName: "name" },
+            },
+          ],
+        }),
+      );
+
+      const objectBlock = getObjectBlock("com.palantir.task");
+      expect(objectBlock.datasources).toHaveLength(2);
+      const editsOnlyDs = objectBlock.datasources.find(
+        (ds) => ds.datasource.type === "editsOnly",
+      );
+      const derivedDs = objectBlock.datasources.find(
+        (ds) => ds.datasource.type === "derived",
+      );
+      expect(editsOnlyDs?.datasource).toMatchObject({
+        type: "editsOnly",
+        editsOnly: {
+          properties: ["id", "title", "projectId"],
+          propertySecurityGroups: {
+            groups: [{ properties: ["id", "title", "projectId"] }],
+          },
+        },
+      });
+      expect(derivedDs?.datasource).toEqual({
+        type: "derived",
+        derived: {
+          definition: {
+            type: "linkedProperties",
+            linkedProperties: {
+              linkDefinition: {
+                type: "multiHopLink",
+                multiHopLink: {
+                  steps: [
+                    {
+                      type: "searchAround",
+                      searchAround: {
+                        linkTypeIdentifier: {
+                          type: "linkType",
+                          linkType: "project-tasks",
+                        },
+                        linkTypeSide: "TARGET",
+                      },
+                    },
+                  ],
+                },
+              },
+              propertyTypeMapping: {
+                projectName: {
+                  type: "propertyType",
+                  propertyType: "name",
+                },
+              },
+            },
+          },
+        },
+      });
+    });
+
+    it("rejects assumed markings on an editsOnly object security policy", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              datasources: [
+                {
+                  type: "editsOnly",
+                  objectSecurityPolicy: {
+                    name: "taskReaders",
+                    assumedMarkings: { marking: "MANDATORY" },
+                  },
+                },
+              ],
+            }),
+          ),
+        [
+          {
+            path: ["datasources", 0, "objectSecurityPolicy", "assumedMarkings"],
+            message: expect.stringContaining("cannot set assumedMarkings"),
+          },
+        ],
+      );
+    });
+
+    it("rejects assumed markings on an editsOnly property security group", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              datasources: [
+                {
+                  type: "editsOnly",
+                  propertySecurityGroups: [
+                    {
+                      name: "privateNotes",
+                      properties: ["privateNotes"],
+                      assumedMarkings: { marking: "CBAC" },
+                    },
+                  ],
+                },
+              ],
+            }),
+          ),
+        [
+          {
+            path: [
+              "datasources",
+              0,
+              "propertySecurityGroups",
+              0,
+              "assumedMarkings",
+            ],
+            message: expect.stringContaining("cannot set assumedMarkings"),
+          },
+        ],
+      );
+    });
+
+    it("allows empty assumed marking maps on editsOnly", () => {
+      defineObject(
+        editsOnlyTaskDefinition({
+          datasources: [
+            {
+              type: "editsOnly",
+              objectSecurityPolicy: {
+                name: "taskReaders",
+                assumedMarkings: {},
+              },
+              propertySecurityGroups: [
+                {
+                  name: "privateNotes",
+                  properties: ["privateNotes"],
+                  assumedMarkings: {},
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(
+        getObjectBlock("com.palantir.task").datasources[0].datasource.type,
+      ).toBe("editsOnly");
+    });
+
+    it("requires explicit project permissions on editsOnly", () => {
+      expectValidationIssues(
+        () => defineObject(editsOnlyTaskDefinition({ permission: undefined })),
+        [
+          {
+            path: ["permission"],
+            message: expect.stringContaining(
+              'requires permission: "publicProject"',
+            ),
+          },
+        ],
+      );
+    });
+
+    it("rejects role permissions on editsOnly", () => {
+      expectValidationIssues(
+        () => defineObject(editsOnlyTaskDefinition({ permission: "roles" })),
+        [
+          {
+            path: ["permission"],
+            message: expect.stringContaining(
+              'requires permission: "publicProject"',
+            ),
+          },
+        ],
+      );
+    });
+
+    it("rejects ontology package permissions on editsOnly", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              permission: {
+                type: "ontologyPackage",
+                ontologyPackageRid: "ri.ontology..package.test",
+              },
+            }),
+          ),
+        [
+          {
+            path: ["permission"],
+            message: expect.stringContaining(
+              'requires permission: "publicProject"',
+            ),
+          },
+        ],
+      );
+    });
+
+    it("rejects explicit editsEnabled: false on editsOnly", () => {
+      expectValidationIssues(
+        () => defineObject(editsOnlyTaskDefinition({ editsEnabled: false })),
+        [
+          {
+            path: ["editsEnabled"],
+            message: expect.stringContaining(
+              "uses an editsOnly datasource and cannot set editsEnabled to false",
+            ),
+          },
+        ],
+      );
+    });
+
+    it("rejects includeEmptyBackingDatasource: true on editsOnly", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({ includeEmptyBackingDatasource: true }),
+          ),
+        [
+          {
+            path: ["includeEmptyBackingDatasource"],
+            message: expect.stringContaining(
+              "cannot use includeEmptyBackingDatasource",
+            ),
+          },
+        ],
+      );
+    });
+
+    it("rejects combining editsOnly with dataset", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              datasources: [{ type: "editsOnly" }, { type: "dataset" }],
+            }),
+          ),
+        ["more than one base datasource (got: [editsOnly, dataset])"],
+      );
+    });
+
+    it("rejects combining editsOnly with direct", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              datasources: [{ type: "direct" }, { type: "editsOnly" }],
+            }),
+          ),
+        ["more than one base datasource (got: [direct, editsOnly])"],
+      );
+    });
+
+    it("rejects duplicate editsOnly datasources", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              datasources: [{ type: "editsOnly" }, { type: "editsOnly" }],
+            }),
+          ),
+        ["more than one base datasource (got: [editsOnly, editsOnly])"],
+      );
+    });
+
+    it("still rejects editOnly: true on primary key property", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              properties: {
+                id: { type: "string", editOnly: true },
+                title: { type: "string" },
+              },
+            }),
+          ),
+        ["Primary key property id on object task cannot be edit-only"],
+      );
+    });
+
+    it("rejects explicit editOnly: false on an editsOnly property", () => {
+      expectValidationIssues(
+        () =>
+          defineObject(
+            editsOnlyTaskDefinition({
+              properties: {
+                id: { type: "string" },
+                title: { type: "string", editOnly: false },
+              },
+            }),
+          ),
+        [
+          {
+            path: ["properties", "title", "editOnly"],
+            message: expect.stringContaining("cannot set editOnly to false"),
+          },
+        ],
+      );
+    });
+
+    it("rejects assigning the primary key to a property security group", () => {
+      defineObject(
+        editsOnlyTaskDefinition({
+          datasources: [
+            {
+              type: "editsOnly",
+              propertySecurityGroups: [
+                { name: "badGroup", properties: ["id"] },
+              ],
+            },
+          ],
+        }),
+      );
+
+      expect(() => dumpOntologyFullMetadata()).toThrow(
+        /Property "id" in property security group badGroup cannot be the primary key/u,
+      );
+    });
+
+    it("rejects assigning a property to multiple property security groups", () => {
+      defineObject(
+        editsOnlyTaskDefinition({
+          datasources: [
+            {
+              type: "editsOnly",
+              propertySecurityGroups: [
+                { name: "groupA", properties: ["privateNotes"] },
+                { name: "groupB", properties: ["privateNotes"] },
+              ],
+            },
+          ],
+        }),
+      );
+
+      expect(() => dumpOntologyFullMetadata()).toThrow(
+        /Property "privateNotes" is used in multiple property security groups/u,
+      );
+    });
+
+    it("rejects referencing an unknown property in a property security group", () => {
+      defineObject(
+        editsOnlyTaskDefinition({
+          datasources: [
+            {
+              type: "editsOnly",
+              propertySecurityGroups: [
+                { name: "badGroup", properties: ["nonExistent"] },
+              ],
+            },
+          ],
+        }),
+      );
+
+      expect(() => dumpOntologyFullMetadata()).toThrow(
+        /Property "nonExistent" in property security group badGroup does not exist/u,
+      );
+    });
+
+    it("preserves implicit dataset backing when datasources is omitted", () => {
+      const defined = defineObject(createObjectDefinition());
+      expect(defined.datasources).toBeUndefined();
+
+      const objectBlock = getObjectBlock("com.palantir.task");
+      expect(objectBlock.entityMetadata?.arePatchesEnabled).toBe(false);
+      expect(objectBlock.datasources[0].datasource.type).toBe("datasetV2");
+    });
+
+    it("preserves implicit dataset backing when datasources is empty", () => {
+      const defined = defineObject(createObjectDefinition({ datasources: [] }));
+      expect(defined.datasources).toEqual([]);
+      expect(
+        getObjectBlock("com.palantir.task").datasources[0].datasource.type,
+      ).toBe("datasetV2");
+    });
+
+    it("uses a base datasource appended after defining an empty datasource list", () => {
+      const defined = defineObject(createObjectDefinition({ datasources: [] }));
+      defined.datasources?.push({ type: "direct" });
+
+      expect(
+        getObjectBlock("com.palantir.task").datasources[0].datasource,
+      ).toMatchObject({
+        type: "direct",
+        direct: { directSourceRid: "com.palantir.task" },
+      });
+    });
+
+    it("preserves explicit dataset backing", () => {
+      defineObject(
+        createObjectDefinition({ datasources: [{ type: "dataset" }] }),
+      );
+      expect(
+        getObjectBlock("com.palantir.task").datasources[0].datasource.type,
+      ).toBe("datasetV2");
+    });
+
+    it("preserves implicit dataset backing when only derived datasources are provided", () => {
+      const project = defineObject(
+        createObjectDefinition({
+          apiName: "project",
+          displayName: "Project",
+          pluralDisplayName: "Projects",
+          titlePropertyApiName: "name",
+          properties: { id: { type: "string" }, name: { type: "string" } },
+        }),
+      );
+      const projectTasks = defineLink({
+        apiName: "projectTasks",
+        one: { object: project, metadata: { apiName: "project" } },
+        toMany: { object: "com.palantir.task", metadata: { apiName: "tasks" } },
+        manyForeignKeyProperty: "projectId",
+      });
+
+      const defined = defineObject(
+        createObjectDefinition({
+          properties: {
+            id: { type: "string" },
+            title: { type: "string" },
+            projectId: { type: "string" },
+            projectName: { type: "string" },
+          },
+          datasources: [
+            {
+              type: "derived",
+              linkDefinition: [{ linkType: projectTasks }],
+              propertyMapping: { projectName: "name" },
+            },
+          ],
+        }),
+      );
+
+      expect(defined.datasources?.map((ds) => ds.type)).toEqual(["derived"]);
+      expect(
+        getObjectBlock("com.palantir.task").datasources.map(
+          (ds) => ds.datasource.type,
+        ),
+      ).toEqual(["derived", "datasetV2"]);
+    });
+
+    it("disallows dataset conflictResolution and stream retentionPeriod on editsOnly at the type level", () => {
+      const invalidConflictResolution: ObjectTypeDatasourceDefinition_editsOnly =
+        {
+          type: "editsOnly",
+          // @ts-expect-error editsOnly does not support conflictResolution
+          conflictResolution: { type: "userEdits" },
+        };
+      const invalidRetentionPeriod: ObjectTypeDatasourceDefinition_editsOnly = {
+        type: "editsOnly",
+        // @ts-expect-error editsOnly does not support retentionPeriod
+        retentionPeriod: "P7D",
+      };
+      expect(invalidConflictResolution.type).toBe("editsOnly");
+      expect(invalidRetentionPeriod.type).toBe("editsOnly");
     });
   });
 });

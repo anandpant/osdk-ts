@@ -47,28 +47,25 @@ const transformMetadata = (
   const interfaceTypeApiNames = new Set<string>(
     Object.keys(transformed.interfaceTypes),
   );
+  const excludedInterfaces = new Set<string>();
   const objectTypes: OntologyFullMetadata["objectTypes"] = Object.fromEntries(
     Object.entries(transformed.objectTypes).map(([key, value]) => {
-      const implementsInterfaces = value.implementsInterfaces.filter((n) =>
+      // Generated ontology metadata omits these fields when an object type implements no interfaces
+      const declaredInterfaces = value.implementsInterfaces ?? [];
+      const declaredInterfaces2 = value.implementsInterfaces2 ?? {};
+      const implementsInterfaces = declaredInterfaces.filter((n) =>
         interfaceTypeApiNames.has(n),
       );
       const implementsInterfaces2 = Object.fromEntries(
-        Object.entries(value.implementsInterfaces2).filter(([n]) =>
+        Object.entries(declaredInterfaces2).filter(([n]) =>
           interfaceTypeApiNames.has(n),
         ),
       );
-      const excluded = [
-        ...value.implementsInterfaces.filter(
-          (n) => !interfaceTypeApiNames.has(n),
-        ),
-        ...Object.keys(value.implementsInterfaces2).filter(
-          ([n]) => !interfaceTypeApiNames.has(n),
-        ),
-      ];
-      if (excluded.length > 0) {
-        consola.warn(
-          `The following interface types were removed from the ontology metadata since they were not imported: ${excluded.join(", ")}`,
-        );
+      for (const n of declaredInterfaces) {
+        if (!interfaceTypeApiNames.has(n)) excludedInterfaces.add(n);
+      }
+      for (const n of Object.keys(declaredInterfaces2)) {
+        if (!interfaceTypeApiNames.has(n)) excludedInterfaces.add(n);
       }
       return [
         key,
@@ -80,6 +77,11 @@ const transformMetadata = (
       ];
     }),
   );
+  if (excludedInterfaces.size > 0) {
+    consola.warn(
+      `The following interface types were removed from the ontology metadata since they were not imported: ${[...excludedInterfaces].sort().join(", ")}`,
+    );
+  }
   return {
     ...transformed,
     objectTypes,
@@ -98,7 +100,8 @@ const writeMetadata = async (args: {
 export async function createIntegrationServer(
   config: IntegrationServerConfig,
 ): Promise<IntegrationServer> {
-  const { metadata, projectPath = process.cwd(), foundryCliPath } = config;
+  const { projectPath = process.cwd(), foundryCliPath } = config;
+  const metadata = config.metadata as OntologyFullMetadata;
 
   const testPath = await fs.mkdtemp(path.join(projectPath, ".test-run-"));
   const metadataPath = path.resolve(testPath, "ontology-metadata.json");

@@ -1,5 +1,352 @@
 # @osdk/maker-experimental
 
+## 0.103.0
+
+### Minor Changes
+
+- 00c3f1b: Bump the `@osdk/foundry.*` platform SDKs to 2.94.0.
+- d59d01f: Give a mediaReference or geotimeSeries property datasource a distinct name when the property shares its object type's apiName, so the two datasources no longer resolve to the same datasource RID
+- b9038e9: Make allowed values conversion exhaustive and throw on unknown types instead of emitting an invalid IR variant
+- fcb78f3: Add explicit Marketplace package names and Maven coordinates to generated as-code exports so downstream recommendations and product dependencies no longer rely on API namespaces.
+- 555023e: Forward base formatter to published interface defined properties
+
+### Patch Changes
+
+- Updated dependencies [2f7a717]
+- Updated dependencies [00c3f1b]
+- Updated dependencies [d59d01f]
+- Updated dependencies [b9038e9]
+- Updated dependencies [eb46fab]
+- Updated dependencies [fcb78f3]
+- Updated dependencies [3e629d1]
+- Updated dependencies [555023e]
+  - @osdk/api@2.107.0
+  - @osdk/generator-converters.ontologyir@2.107.0
+  - @osdk/generator-converters.preview@0.74.0
+  - @osdk/maker-import@0.66.0
+  - @osdk/maker@0.103.0
+  - @osdk/client.unstable@2.107.0
+
+## 0.102.0
+
+### Minor Changes
+
+- 8c4f603: Omit imported interface link inputs, parent references, and recommendations when their target has no declared shape in the ontology block.
+
+## 0.101.0
+
+### Minor Changes
+
+- aced6b5: Allow virtual tables, including Iceberg tables, as Marketplace inputs for dataset-backed object types.
+- 9f712db: allow multiple import jsons in generate-sdk
+
+### Patch Changes
+
+- Updated dependencies [8611f87]
+- Updated dependencies [9f712db]
+  - @osdk/generator-converters.ontologyir@2.106.0
+  - @osdk/generator-converters.preview@0.73.0
+  - @osdk/api@2.106.0
+  - @osdk/client.unstable@2.106.0
+
+## 0.100.0
+
+### Minor Changes
+
+- 4c509fe: Republish `@osdk/maker-experimental` and `@osdk/maker-import` with updated `~0.102.0` `@osdk/maker` dependency ranges.
+
+### Patch Changes
+
+- Updated dependencies [4c509fe]
+  - @osdk/maker-import@0.65.0
+
+## 0.99.0
+
+### Minor Changes
+
+- 185ca5a: Include empty additional allowed input schemas in generated backing media sets to prevent validation warnings that block Marketplace automatic upgrades.
+
+### Patch Changes
+
+- Updated dependencies [1c3109d]
+  - @osdk/maker@0.101.0
+  - @osdk/api@2.104.0
+  - @osdk/client.unstable@2.104.0
+  - @osdk/generator-converters.ontologyir@2.104.0
+
+## 0.98.0
+
+### Minor Changes
+
+- 3763d5e: Support geotime-series references, interface object sets, and geohash struct fields in action parameters. Update the Foundry platform SDK to 2.90.0 to consume the new parameter definitions. Keep React action forms compatible with the added parameter types.
+- 718ed16: Add the `addRequiredLinkTypeConstraint` interface schema migration instruction to the DSL, with validation.
+
+### Patch Changes
+
+- Updated dependencies [3763d5e]
+- Updated dependencies [7a5573a]
+- Updated dependencies [a35e1c1]
+- Updated dependencies [718ed16]
+- Updated dependencies [667e686]
+- Updated dependencies [714a219]
+  - @osdk/api@2.102.0
+  - @osdk/generator-converters.ontologyir@2.102.0
+  - @osdk/generator-converters.preview@0.72.0
+  - @osdk/maker-import@0.64.0
+  - @osdk/maker@0.100.0
+  - @osdk/client.unstable@2.102.0
+
+## 0.97.0
+
+### Minor Changes
+
+- 2f42b53: Add the addRequiredLinkTypeConstraint interface schema migration API bindings.
+- 6592f53: Produce shape spec for external imports
+- d04510e: Revert requiring consumed functions to exist before the ontology block reconciles
+
+### Patch Changes
+
+- Updated dependencies [949a982]
+- Updated dependencies [2f42b53]
+  - @osdk/maker@0.99.0
+  - @osdk/client.unstable@2.101.0
+  - @osdk/generator-converters.ontologyir@2.101.0
+  - @osdk/generator-converters.preview@0.71.0
+  - @osdk/maker-import@0.63.0
+  - @osdk/api@2.101.0
+
+## 0.96.0
+
+### Minor Changes
+
+- 6899597: Fix imported actions referencing locally defined object types by including local types when resolving imported parameter shapes.
+
+### Patch Changes
+
+- Updated dependencies [4ef3d69]
+  - @osdk/api@2.100.0
+  - @osdk/maker@0.98.0
+  - @osdk/generator-converters.preview@0.70.0
+  - @osdk/client.unstable@2.100.0
+  - @osdk/generator-converters.ontologyir@2.100.0
+  - @osdk/maker-import@0.62.0
+
+## 0.95.0
+
+### Minor Changes
+
+- 3ced2e7: Resolve imported interface references in function-backed action parameters and function shapes before snapshotting known identifiers.
+
+### Patch Changes
+
+- Updated dependencies [602f966]
+  - @osdk/generator-converters.ontologyir@2.99.0
+  - @osdk/api@2.99.0
+  - @osdk/client.unstable@2.99.0
+
+## 0.94.0
+
+### Minor Changes
+
+- e11de05: Bump the `@osdk/foundry.*` platform SDKs to 2.88.0, which adds `ActionTypeV2.returnType` and `SyncApplyActionResponseV2.returnValue`.
+- 0bea75d: Support new SuperRepo imports file format
+
+### Patch Changes
+
+- Updated dependencies [8e86eae]
+- Updated dependencies [e11de05]
+- Updated dependencies [595b8ee]
+- Updated dependencies [0bea75d]
+  - @osdk/api@2.98.0
+  - @osdk/generator-converters.ontologyir@2.98.0
+  - @osdk/generator-converters.preview@0.69.0
+  - @osdk/maker-import@0.61.0
+  - @osdk/maker@0.97.0
+  - @osdk/client.unstable@2.98.0
+
+## 0.93.0
+
+### Minor Changes
+
+- 4e25f2a: Reconcile the functions block before action types that use its functions
+- 73a4248: Add conflict resolution strategy to defineObject
+
+### Patch Changes
+
+- Updated dependencies [73a4248]
+  - @osdk/maker@0.96.0
+  - @osdk/api@2.97.0
+  - @osdk/client.unstable@2.97.0
+  - @osdk/generator-converters.ontologyir@2.97.0
+
+## 0.92.0
+
+### Minor Changes
+
+- 097e7d5: emit OntologySchemaMigrationInputs backfill candidates and markings inputs
+
+### Patch Changes
+
+- Updated dependencies [fe6f8e1]
+- Updated dependencies [097e7d5]
+  - @osdk/generator-converters.ontologyir@2.96.0
+  - @osdk/client.unstable@2.96.0
+  - @osdk/generator-converters.preview@0.68.0
+  - @osdk/maker@0.95.0
+  - @osdk/api@2.96.0
+  - @osdk/maker-import@0.60.0
+
+## 0.91.0
+
+### Minor Changes
+
+- f7e7797: Move interface edit validation and action type implementation reference checks into `validateOntology`.
+- 0f1892a: Update the interface schema migration API bindings.
+- 2a61bb4: Clean ups to the interface schema migration code paths.
+- 7b5ed14: End to end test the `addRequiredActionTypeConstraint` and `replace` migrations through the CLI's `--write-locks` flow.
+- c0c2712: Convert `addRequiredActionTypeConstraint` interface schema migrations to Marketplace block data.
+- 2e9c64b: Add validation for the `addRequiredActionTypeConstraint` interface schema migration.
+- 8f5182b: Convert `replace` interface schema migrations to block data.
+- 5c5709f: Map struct fields in `replace` interface schema migrations.
+- 468e9ad: Support parameterConfiguration, nonParameterMappings, sections, parameterOrdering, actionLevelValidation and tableConfiguration on function-backed actions
+
+### Patch Changes
+
+- Updated dependencies [f7e7797]
+- Updated dependencies [6df3a72]
+- Updated dependencies [0f1892a]
+- Updated dependencies [2a61bb4]
+- Updated dependencies [cf66559]
+- Updated dependencies [c0c2712]
+- Updated dependencies [2e9c64b]
+- Updated dependencies [8e0c9b1]
+- Updated dependencies [1cb70cb]
+- Updated dependencies [cb205d9]
+- Updated dependencies [5c5709f]
+- Updated dependencies [e2ed62d]
+- Updated dependencies [a5bdff2]
+- Updated dependencies [468e9ad]
+  - @osdk/maker@0.94.0
+  - @osdk/client.unstable@2.95.0
+  - @osdk/api@2.95.0
+  - @osdk/maker-import@0.59.0
+  - @osdk/generator-converters.ontologyir@2.95.0
+  - @osdk/generator-converters.preview@0.67.0
+
+## 0.90.0
+
+### Minor Changes
+
+- 277db79: Add flag to write imported block data output
+
+## 0.89.0
+
+### Minor Changes
+
+- 367cd32: Support marking input groups on generated backing media sets and assume the same markings on their ontology datasources.
+
+### Patch Changes
+
+- Updated dependencies [367cd32]
+- Updated dependencies [2b42dc7]
+  - @osdk/maker@0.93.0
+  - @osdk/maker-import@0.58.0
+  - @osdk/api@2.94.0
+  - @osdk/client.unstable@2.94.0
+  - @osdk/generator-converters.ontologyir@2.94.0
+
+## 0.88.0
+
+### Minor Changes
+
+- 00c8e96: Convert interface action type constraint edit validations into Marketplace block data with packaged references.
+- 1987502: Add `interfaceActionsEnabled` to `defineObject` to set an object type's interface action settings
+- 1e58a90: Collect independent validation issues in interface, interface action-type constraint, folder, and interface-link action helper definitions. Rename the collecting method to `check`, add `assert` for terminal checks that narrow types, and update downstream collector usage.
+- e726b2a: expose action isolation settings
+- f1d12b0: Add spt mappings for non-interface object props
+
+### Patch Changes
+
+- Updated dependencies [b1658a9]
+- Updated dependencies [1987502]
+- Updated dependencies [6b847a0]
+- Updated dependencies [1e58a90]
+- Updated dependencies [e726b2a]
+- Updated dependencies [f1d12b0]
+  - @osdk/maker@0.92.0
+  - @osdk/generator-converters.ontologyir@2.93.0
+  - @osdk/maker-import@0.57.0
+  - @osdk/api@2.93.0
+  - @osdk/client.unstable@2.93.0
+
+## 0.87.0
+
+### Minor Changes
+
+- f4d94ba: Support multiple named media-set inputs and explicit upload destinations on scalar media properties.
+- 3282ead: Support TSv2 query/FBA source importing for Preview
+
+### Patch Changes
+
+- Updated dependencies [f4d94ba]
+- Updated dependencies [8aa522d]
+- Updated dependencies [749af7f]
+- Updated dependencies [3282ead]
+  - @osdk/maker@0.91.0
+  - @osdk/api@2.92.0
+  - @osdk/generator-converters.ontologyir@2.92.0
+  - @osdk/generator-converters.preview@0.66.0
+  - @osdk/maker-import@0.56.0
+  - @osdk/client.unstable@2.92.0
+
+## 0.86.0
+
+### Minor Changes
+
+- d13bd9f: Support geo point and geo shape function inputs and outputs during local SDK generation, and use exhaustive discovery type conversion.
+
+### Patch Changes
+
+- Updated dependencies [1fd4023]
+- Updated dependencies [c331bfd]
+- Updated dependencies [c740c26]
+- Updated dependencies [406d3b6]
+- Updated dependencies [d13bd9f]
+  - @osdk/generator-converters.ontologyir@2.91.0
+  - @osdk/maker@0.90.0
+  - @osdk/generator-converters.preview@0.65.0
+  - @osdk/api@2.91.0
+  - @osdk/client.unstable@2.91.0
+  - @osdk/maker-import@0.55.0
+
+## 0.85.0
+
+### Minor Changes
+
+- 7fed367: Add datasource-scoped `markingConstraints` with `mandatory.allowEmptyMarkings` and `cbac.allowEmptyMarkings` so installers can supply empty allowed marking sets independently for mandatory and classification constraints.
+
+### Patch Changes
+
+- Updated dependencies [b8cfd7c]
+- Updated dependencies [7fed367]
+  - @osdk/api@2.90.0
+  - @osdk/maker@0.89.0
+  - @osdk/generator-converters.preview@0.64.0
+  - @osdk/maker-import@0.54.0
+  - @osdk/client.unstable@2.90.0
+  - @osdk/generator-converters.ontologyir@2.90.0
+
+## 0.84.0
+
+### Patch Changes
+
+- @osdk/generator-converters.preview@0.63.0
+- @osdk/api@2.89.0
+- @osdk/client.unstable@2.89.0
+- @osdk/generator-converters.ontologyir@2.89.0
+- @osdk/maker@0.88.0
+- @osdk/maker-import@0.53.0
+
 ## 0.83.0
 
 ### Patch Changes

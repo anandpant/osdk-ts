@@ -19,11 +19,13 @@ import type {
   ValueTypeRid,
   ValueTypeStatus,
 } from "@osdk/client.unstable";
-import invariant from "tiny-invariant";
 
+import { distributeTypeHelper } from "../conversion/toConjure/distributeTypeHelper.js";
+import { createValidationIssueCollector } from "../validation.js";
 import { cloneDefinition } from "./cloneDefinition.js";
 import { OntologyEntityTypeEnum } from "./common/OntologyEntityTypeEnum.js";
 import {
+  getProductIdentity,
   namespace,
   ontologyDefinition,
   updateOntology,
@@ -88,7 +90,7 @@ function convertValueTypeTypeToBaseType(
         },
       };
     case typeof valueType === "string":
-      return { type: valueType, [valueType]: {} } as any;
+      return distributeTypeHelper(valueType) as BaseType;
     default:
       throw new Error("Invalid ValueTypeType");
   }
@@ -128,6 +130,7 @@ export type UserValueTypeStatus =
 export function defineValueType(
   valueTypeDefInput: ValueTypeDefinition,
 ): ValueTypeDefinitionVersion {
+  const collector = createValidationIssueCollector();
   const valueTypeDef = cloneDefinition(valueTypeDefInput);
   const {
     apiName: inputApiName,
@@ -140,17 +143,22 @@ export function defineValueType(
   const apiName = namespacePrefix ? namespace + inputApiName : inputApiName;
   const semverValidation =
     /^((([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)$/u;
-  invariant(semverValidation.test(version), "Version is not a valid semver");
+  collector.check(semverValidation.test(version), {
+    code: "invalid_version",
+    message: "Version is not a valid semver",
+    path: ["version"],
+  });
 
   const existingVersions =
     ontologyDefinition[OntologyEntityTypeEnum.VALUE_TYPE][apiName] ?? [];
   const duplicateVersion = existingVersions.find(
     (vt) => vt.version === version,
   );
-  invariant(
-    duplicateVersion === undefined,
-    `Value type with apiName ${apiName} and version ${version} is already defined`,
-  );
+  collector.check(duplicateVersion === undefined, {
+    code: "duplicate_definition",
+    message: `Value type with apiName ${apiName} and version ${version} is already defined`,
+    path: ["version"],
+  });
 
   const typeName: TypeNames =
     typeof type.type === "string"
@@ -174,7 +182,7 @@ export function defineValueType(
 
   const vt: ValueTypeDefinitionVersion = {
     apiName,
-    packageNamespace: namespace.substring(0, namespace.length - 1),
+    packageNamespace: getProductIdentity().apiNamespace,
     displayMetadata: {
       displayName: displayName,
       description: description ?? "",
@@ -192,6 +200,7 @@ export function defineValueType(
     "displayName",
     context,
     VALUE_TYPE_DISPLAY_NAME_LIMIT,
+    collector,
     "UTF-16 code units",
   );
   validateMetadataLength(
@@ -199,8 +208,10 @@ export function defineValueType(
     "description",
     context,
     VALUE_TYPE_DESCRIPTION_LIMIT,
+    collector,
     "UTF-16 code units",
   );
+  collector.throwIfAnyIssues();
   updateOntology(vt);
   return vt;
 }

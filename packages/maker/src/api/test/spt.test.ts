@@ -16,14 +16,42 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { OntologyEntityTypeEnum } from "../common/OntologyEntityTypeEnum.js";
 import { defineCreateObjectAction } from "../defineCreateObjectAction.js";
 import { defineInterface } from "../defineInterface.js";
 import { defineObject } from "../defineObject.js";
-import { defineOntology, dumpOntologyFullMetadata } from "../defineOntology.js";
+import {
+  defineOntology,
+  dumpOntologyFullMetadata,
+  getOntologyDefinition,
+} from "../defineOntology.js";
 import { defineSharedPropertyType } from "../defineSpt.js";
+import { expectValidationIssues } from "./testUtils.js";
+
 describe("SPTs", () => {
   beforeEach(async () => {
     await defineOntology("com.palantir.", () => {}, undefined);
+  });
+
+  it("collects render hint and metadata issues before registering a shared property type", () => {
+    expectValidationIssues(
+      () =>
+        defineSharedPropertyType({
+          apiName: "invalidMetadata",
+          type: "mediaReference",
+          typeClasses: [{ kind: "render_hint", name: "SELECTABLE" }],
+          displayName: "x".repeat(1001),
+          description: "x".repeat(10001),
+        }),
+      [
+        "should not have render hints",
+        "displayName must be at most 1000",
+        "description must be at most 10000",
+      ],
+    );
+    expect(
+      getOntologyDefinition()[OntologyEntityTypeEnum.SHARED_PROPERTY_TYPE],
+    ).toEqual({});
   });
 
   it("doesn't let you create the same spt twice", () => {
@@ -32,13 +60,9 @@ describe("SPTs", () => {
       type: "string",
     });
 
-    expect(() => {
-      defineSharedPropertyType({
-        apiName: "foo",
-        type: "string",
-      });
-    }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Shared property type com.palantir.foo already exists]`,
+    expectValidationIssues(
+      () => defineSharedPropertyType({ apiName: "foo", type: "string" }),
+      [{ code: "duplicate_definition", path: ["apiName"] }],
     );
   });
 
@@ -48,7 +72,7 @@ describe("SPTs", () => {
       type: "string",
     });
 
-    const FooInterface = defineInterface({
+    defineInterface({
       apiName: "FooInterface",
       displayName: "Foo Interface",
       properties: {
@@ -61,7 +85,7 @@ describe("SPTs", () => {
   });
 
   it("properly serializes both types of struct SPTs", () => {
-    const fooSpt = defineSharedPropertyType({
+    defineSharedPropertyType({
       apiName: "fooSpt",
       type: {
         type: "struct",
@@ -117,11 +141,21 @@ describe("SPTs", () => {
       },
     });
 
+    expect(spt1.type).toEqual({ type: "decimal", precision: 10, scale: 2 });
+    expect(spt2.type).toEqual({ type: "decimal", precision: 5, scale: 5 });
     expect(dumpOntologyFullMetadata().ontology).toMatchSnapshot();
   });
   it("Decimal fields default precision and scale", () => {
-    defineSharedPropertyType({ apiName: "bare", type: "decimal" });
-    defineSharedPropertyType({ apiName: "empty", type: { type: "decimal" } });
+    const bare = defineSharedPropertyType({ apiName: "bare", type: "decimal" });
+    const inputType = Object.freeze({ type: "decimal" } as const);
+    const empty = defineSharedPropertyType({
+      apiName: "empty",
+      type: inputType,
+    });
+    const expectedType = { type: "decimal", precision: 5, scale: 2 };
+    expect(bare.type).toEqual(expectedType);
+    expect(empty.type).toEqual(expectedType);
+    expect(inputType).toEqual({ type: "decimal" });
 
     const spts = dumpOntologyFullMetadata().ontology.sharedPropertyTypes;
     const expected = { type: "decimal", decimal: { precision: 5, scale: 2 } };
@@ -186,7 +220,7 @@ describe("SPTs", () => {
     });
   });
   it("Number formatting works", () => {
-    const spt = defineSharedPropertyType({
+    defineSharedPropertyType({
       apiName: "foo",
       type: "double",
       baseFormatter: {
@@ -202,7 +236,7 @@ describe("SPTs", () => {
     expect(dumpOntologyFullMetadata()).toMatchSnapshot();
   });
   it("Aliases properly set", () => {
-    const spt = defineSharedPropertyType({
+    defineSharedPropertyType({
       apiName: "foo",
       type: { type: "string" },
       aliases: ["alias1", "alias2"],

@@ -125,6 +125,16 @@ exports[`Action Types > Concrete actions are properly defined 1`] = `
               "typeGroups": [],
             },
             "formContentOrdering": [],
+            "isolationSettings": {
+              "isolationMode": {
+                "snapshotIsolation": {},
+                "type": "snapshotIsolation",
+              },
+              "retrySettings": {
+                "default": {},
+                "type": "default",
+              },
+            },
             "parameterOrdering": [
               "param1",
             ],
@@ -1926,6 +1936,7 @@ exports[`Action Types > Interface Actions > Interface actions with customization
             "property2": {
               "interfaceDefinedPropertyType": {
                 "apiName": "property2",
+                "baseFormatter": undefined,
                 "constraints": {
                   "dataConstraints": undefined,
                   "indexedForSearch": true,
@@ -1955,6 +1966,7 @@ exports[`Action Types > Interface Actions > Interface actions with customization
             "property3": {
               "interfaceDefinedPropertyType": {
                 "apiName": "property3",
+                "baseFormatter": undefined,
                 "constraints": {
                   "dataConstraints": undefined,
                   "indexedForSearch": true,
@@ -3657,6 +3669,7 @@ exports[`Action Types > Interface Actions > Interface delete action with action 
             "property1": {
               "interfaceDefinedPropertyType": {
                 "apiName": "property1",
+                "baseFormatter": undefined,
                 "constraints": {
                   "dataConstraints": undefined,
                   "indexedForSearch": true,
@@ -3885,6 +3898,7 @@ exports[`Action Types > Interface Actions > Interface delete action with customi
             "property1": {
               "interfaceDefinedPropertyType": {
                 "apiName": "property1",
+                "baseFormatter": undefined,
                 "constraints": {
                   "dataConstraints": undefined,
                   "indexedForSearch": true,
@@ -4652,6 +4666,7 @@ exports[`Action Types > Interface Actions > Simple interface actions (with objec
             "property1": {
               "interfaceDefinedPropertyType": {
                 "apiName": "property1",
+                "baseFormatter": undefined,
                 "constraints": {
                   "dataConstraints": undefined,
                   "indexedForSearch": true,
@@ -5425,6 +5440,7 @@ exports[`Action Types > Interface Actions > Simple interface actions (without ob
             "property1": {
               "interfaceDefinedPropertyType": {
                 "apiName": "property1",
+                "baseFormatter": undefined,
                 "constraints": {
                   "dataConstraints": undefined,
                   "indexedForSearch": true,
@@ -5653,6 +5669,7 @@ exports[`Action Types > Interface Actions > Simple interface delete action is pr
             "property1": {
               "interfaceDefinedPropertyType": {
                 "apiName": "property1",
+                "baseFormatter": undefined,
                 "constraints": {
                   "dataConstraints": undefined,
                   "indexedForSearch": true,

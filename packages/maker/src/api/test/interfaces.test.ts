@@ -19,8 +19,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { defineInterface } from "../defineInterface.js";
 import { defineInterfaceActionTypeConstraint } from "../defineInterfaceActionTypeConstraint.js";
 import { defineObject } from "../defineObject.js";
-import { defineOntology, dumpOntologyFullMetadata } from "../defineOntology.js";
+import {
+  defineOntology,
+  dumpOntologyFullMetadata,
+  ontologyDefinition,
+} from "../defineOntology.js";
 import { defineSharedPropertyType } from "../defineSpt.js";
+import type { InterfaceActionTypeEditsValidationDefinition } from "../interface/InterfaceActionTypeEditsValidationDefinition.js";
+import { expectValidationIssues } from "./testUtils.js";
 
 describe("Interfaces", () => {
   beforeEach(async () => {
@@ -32,8 +38,26 @@ describe("Interfaces", () => {
     expect(() => {
       defineInterface({ apiName: "Foo" });
     }).toThrowErrorMatchingInlineSnapshot(
-      `[Error: Invariant failed: Interface com.palantir.Foo already exists]`,
+      `[MakerValidationError: [validation_error] Interface com.palantir.Foo already exists]`,
     );
+  });
+
+  it("collects local and metadata issues without replacing an existing interface", () => {
+    const existing = defineInterface({ apiName: "Foo" });
+    expectValidationIssues(
+      () =>
+        defineInterface({
+          apiName: "Foo",
+          description: "a".repeat(10_001),
+          status: { type: "deprecated", message: "", deadline: "" },
+        }),
+      [
+        "already exists",
+        "Deprecated status must include",
+        "description must be at most",
+      ],
+    );
+    expect(ontologyDefinition.INTERFACE_TYPE[existing.apiName]).toBe(existing);
   });
 
   it("defaults displayName to apiName", () => {
@@ -64,13 +88,57 @@ describe("Interfaces", () => {
   });
 
   describe("Interface properties", () => {
+    it("accepts attachment shared property types", () => {
+      const attachment = defineSharedPropertyType({
+        apiName: "attachment",
+        type: "attachment",
+      });
+      const iface = defineInterface({
+        apiName: "attachments",
+        properties: { attachment },
+      });
+      expect(iface.propertiesV2[attachment.apiName]).toEqual({
+        required: true,
+        sharedPropertyType: attachment,
+      });
+    });
+
+    it("preserves Foundry Username formatting on IDPs", () => {
+      defineInterface({
+        apiName: "Assigned",
+        properties: {
+          assignedTo: {
+            type: "string",
+            baseFormatter: {
+              type: "knownFormatter",
+              knownFormatter: { type: "userId", userId: {} },
+            },
+          },
+        },
+      });
+
+      const prop =
+        dumpOntologyFullMetadata().ontology.interfaceTypes[
+          "com.palantir.Assigned"
+        ].interfaceType.propertiesV3.assignedTo;
+      expect(prop).toMatchObject({
+        type: "interfaceDefinedPropertyType",
+        interfaceDefinedPropertyType: {
+          baseFormatter: {
+            type: "knownFormatter",
+            knownFormatter: { type: "userId", userId: {} },
+          },
+        },
+      });
+    });
+
     it("IDPs and SPTs on the same interface", () => {
       const spt = defineSharedPropertyType({
         apiName: "spt",
         type: "string",
       });
 
-      const iface = defineInterface({
+      defineInterface({
         apiName: "bar",
         displayName: "Bar",
         properties: {
@@ -86,7 +154,7 @@ describe("Interfaces", () => {
         apiName: "spt",
         type: "string",
       });
-      const parentInterface = defineInterface({
+      defineInterface({
         apiName: "parentInterface",
         properties: {
           spt: { required: false, sharedPropertyType: spt },
@@ -98,7 +166,7 @@ describe("Interfaces", () => {
     });
 
     it("Struct IDPs", () => {
-      const iface = defineInterface({
+      defineInterface({
         apiName: "bar",
         displayName: "Bar",
         properties: {
@@ -150,14 +218,25 @@ describe("Interfaces", () => {
     });
 
     it("Decimal IDPs default precision and scale", () => {
-      defineInterface({
+      const bare = Object.freeze({ type: "decimal" } as const);
+      const partialType = Object.freeze({
+        type: "decimal",
+        precision: 10,
+      } as const);
+      const partial = Object.freeze({ type: partialType });
+      const interfaceType = defineInterface({
         apiName: "bar",
         displayName: "Bar",
-        properties: {
-          bare: { type: "decimal" },
-          partial: { type: { type: "decimal", precision: 10 } },
-        },
+        properties: { bare, partial },
       });
+      expect(interfaceType.propertiesV3.bare).toEqual({
+        type: { type: "decimal", precision: 5, scale: 2 },
+      });
+      expect(interfaceType.propertiesV3.partial).toEqual({
+        type: { type: "decimal", precision: 10, scale: 2 },
+      });
+      expect(bare).toEqual({ type: "decimal" });
+      expect(partialType).toEqual({ type: "decimal", precision: 10 });
 
       const props =
         dumpOntologyFullMetadata().ontology.interfaceTypes["com.palantir.bar"]
@@ -215,7 +294,7 @@ describe("Interfaces", () => {
           noNulls: true,
         },
       });
-      const parentInterface = defineInterface({
+      defineInterface({
         apiName: "parentInterface",
         properties: {
           spt: { required: false, sharedPropertyType: spt },
@@ -246,7 +325,7 @@ describe("Interfaces", () => {
         property1: { type: "string" },
       },
     });
-    const childInterface = defineInterface({
+    defineInterface({
       apiName: "childInterface",
       properties: {
         property2: { type: "string" },
@@ -258,7 +337,7 @@ describe("Interfaces", () => {
   });
 
   it("supports specifying searchable", () => {
-    const parentInterface = defineInterface({
+    defineInterface({
       apiName: "parentInterface",
       searchable: false,
     });
@@ -334,6 +413,49 @@ describe("Interfaces", () => {
   });
 
   describe("Action Type Constraints", () => {
+    it.each([
+      undefined,
+      {
+        condition: {
+          type: "entry",
+          entry: {
+            id: "create-object",
+            subject: {
+              type: "implementingObject",
+              implementingObject: {
+                type: "create",
+                create: { requiredInterfaceLinkCreations: [] },
+              },
+            },
+          },
+        },
+      } satisfies InterfaceActionTypeEditsValidationDefinition,
+    ])("preserves authored edit validation %j in IR", (editsValidation) => {
+      const iface = defineInterface({ apiName: "Task" });
+      defineInterfaceActionTypeConstraint({
+        interfaceType: iface,
+        apiName: "editTask",
+        displayName: "Edit Task",
+        description: "Edit a task",
+        requireImplementation: false,
+        parameters: [],
+        ...(editsValidation !== undefined ? { editsValidation } : {}),
+      });
+      const constraint =
+        dumpOntologyFullMetadata().ontology.interfaceTypes["com.palantir.Task"]
+          .interfaceType.actionTypeConstraints[0];
+      if (editsValidation === undefined) {
+        expect(constraint).not.toHaveProperty("editsValidation");
+      } else {
+        expect(constraint.editsValidation).toMatchObject({
+          condition: {
+            type: "entry",
+            entry: { subject: editsValidation.condition.entry.subject },
+          },
+        });
+      }
+    });
+
     it("preserves implementing-object parameter markers in ontology IR", () => {
       const iface = defineInterface({ apiName: "MyInterface" });
 
@@ -462,7 +584,7 @@ describe("Interfaces", () => {
           parameters: [],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Action type constraint with apiName com.palantir.myConstraint already exists on interface com.palantir.MyInterface]`,
+        `[MakerValidationError: [validation_error] Action type constraint with apiName com.palantir.myConstraint already exists on interface com.palantir.MyInterface]`,
       );
     });
 
@@ -519,7 +641,7 @@ describe("Interfaces", () => {
           ],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Duplicate parameter constraint apiName "paramA" in action type constraint com.palantir.myConstraint]`,
+        `[MakerValidationError: [validation_error] Duplicate parameter constraint apiName "paramA" in action type constraint com.palantir.myConstraint]`,
       );
     });
 

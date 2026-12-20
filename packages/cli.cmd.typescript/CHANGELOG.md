@@ -1,5 +1,149 @@
 # @osdk/cli.cmd.typescript
 
+## 0.135.0
+
+### Patch Changes
+
+- Updated dependencies [2f7a717]
+- Updated dependencies [00c3f1b]
+  - @osdk/generator@2.107.0
+  - @osdk/cli.common@0.135.0
+
+## 0.134.0
+
+### Patch Changes
+
+- @osdk/generator@2.106.0
+- @osdk/cli.common@0.134.0
+
+## 0.133.0
+
+### Patch Changes
+
+- @osdk/generator@2.105.0
+- @osdk/cli.common@0.133.0
+
+## 0.132.0
+
+### Patch Changes
+
+- @osdk/generator@2.104.0
+- @osdk/cli.common@0.132.0
+
+## 0.131.0
+
+### Patch Changes
+
+- @osdk/generator@2.103.0
+- @osdk/cli.common@0.131.0
+
+## 0.130.0
+
+### Patch Changes
+
+- Updated dependencies [3763d5e]
+  - @osdk/generator@2.102.0
+  - @osdk/cli.common@0.130.0
+
+## 0.129.0
+
+### Patch Changes
+
+- @osdk/generator@2.101.0
+- @osdk/cli.common@0.129.0
+
+## 0.128.0
+
+### Patch Changes
+
+- Updated dependencies [4ef3d69]
+  - @osdk/generator@2.100.0
+  - @osdk/cli.common@0.128.0
+
+## 0.127.0
+
+### Patch Changes
+
+- @osdk/generator@2.99.0
+- @osdk/cli.common@0.127.0
+
+## 0.126.0
+
+### Patch Changes
+
+- Updated dependencies [8e86eae]
+- Updated dependencies [e11de05]
+  - @osdk/generator@2.98.0
+  - @osdk/cli.common@0.126.0
+
+## 0.125.0
+
+### Patch Changes
+
+- @osdk/generator@2.97.0
+- @osdk/cli.common@0.125.0
+
+## 0.124.0
+
+### Patch Changes
+
+- @osdk/generator@2.96.0
+- @osdk/cli.common@0.124.0
+
+## 0.123.0
+
+### Patch Changes
+
+- Updated dependencies [a5bdff2]
+  - @osdk/generator@2.95.0
+  - @osdk/cli.common@0.123.0
+
+## 0.122.0
+
+### Patch Changes
+
+- @osdk/generator@2.94.0
+- @osdk/cli.common@0.122.0
+
+## 0.121.0
+
+### Patch Changes
+
+- @osdk/generator@2.93.0
+- @osdk/cli.common@0.121.0
+
+## 0.120.0
+
+### Patch Changes
+
+- Updated dependencies [4d5f672]
+  - @osdk/generator@2.92.0
+  - @osdk/cli.common@0.120.0
+
+## 0.119.0
+
+### Patch Changes
+
+- Updated dependencies [7fd2775]
+  - @osdk/generator@2.91.0
+  - @osdk/cli.common@0.119.0
+
+## 0.118.0
+
+### Patch Changes
+
+- Updated dependencies [b8cfd7c]
+  - @osdk/generator@2.90.0
+  - @osdk/cli.common@0.118.0
+
+## 0.117.0
+
+### Patch Changes
+
+- Updated dependencies [62ebddd]
+  - @osdk/generator@2.89.0
+  - @osdk/cli.common@0.117.0
+
 ## 0.116.0
 
 ### Patch Changes

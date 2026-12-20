@@ -15,8 +15,8 @@
  */
 
 import type {
-  DerivedProperty,
   InterfaceDefinition,
+  ObjectOrInterfaceDefinition,
   ObjectTypeDefinition,
   PrimaryKeyType,
 } from "@osdk/api";
@@ -131,41 +131,15 @@ export class ObjectQuery extends Query<
 
     const rdpConfig = this.cacheKey.otherKeys[RDP_CONFIG_IDX];
 
-    let obj: ObjectHolder;
-
-    if (rdpConfig) {
-      const miniDef = {
-        type: this.#defType,
-        apiName: this.#apiName,
-      } as ObjectTypeDefinition;
-
-      const fetched = await this.store
-        .client(miniDef)
-        .withProperties(
-          rdpConfig as DerivedProperty.Clause<ObjectTypeDefinition>,
-        )
-        .fetchOne(this.#pk as PrimaryKeyType<ObjectTypeDefinition>, {
-          $includeRid: true,
-          ...(this.#select && this.#select.length > 0
-            ? { $select: this.#select }
-            : {}),
-          $loadPropertySecurityMetadata: this.#loadPropertySecurityMetadata,
-          ...(this.#includeAllBaseObjectProperties
-            ? { $includeAllBaseObjectProperties: true }
-            : {}),
-        });
-      obj = fetched as ObjectHolder;
-    } else {
-      // Use batched loader for non-RDP objects (efficient batching)
-      obj = await getBulkObjectLoader(this.store.client).fetch(
-        this.#apiName,
-        this.#pk,
-        this.#defType,
-        this.#select,
-        this.#loadPropertySecurityMetadata,
-        this.#includeAllBaseObjectProperties,
-      );
-    }
+    const obj = await getBulkObjectLoader(this.store.client).fetch(
+      this.#apiName,
+      this.#pk,
+      this.#defType,
+      this.#select,
+      this.#loadPropertySecurityMetadata,
+      this.#includeAllBaseObjectProperties,
+      rdpConfig,
+    );
 
     this.store.batch({}, (batch) => {
       this.writeToStore(
@@ -228,15 +202,19 @@ export class ObjectQuery extends Query<
     return batch.read(this.cacheKey);
   }
 
-  invalidateObjectType = async (
-    objectType: string,
+  invalidateObjectOrInterfaceType = async (
+    objectOrInterfaceDef: ObjectOrInterfaceDefinition,
     changes: Changes | undefined,
   ): Promise<void> => {
-    if (this.#defType === "object") {
-      if (this.#apiName === objectType) {
-        changes?.modified.add(this.cacheKey);
-        return this.revalidate(true);
-      }
+    const apiName = objectOrInterfaceDef.apiName;
+    if (
+      this.#defType === objectOrInterfaceDef.type &&
+      this.#apiName === apiName
+    ) {
+      changes?.modified.add(this.cacheKey);
+      return this.revalidate(true);
+    }
+    if (this.#defType === "object" || objectOrInterfaceDef.type !== "object") {
       return;
     }
 
@@ -249,7 +227,7 @@ export class ObjectQuery extends Query<
       this.#implementingTypes = new Set(metadata.implementedBy ?? []);
     }
 
-    if (this.#implementingTypes.has(objectType)) {
+    if (this.#implementingTypes.has(apiName)) {
       changes?.modified.add(this.cacheKey);
       return this.revalidate(true);
     }

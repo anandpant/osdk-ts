@@ -1,6 +1,6 @@
 {
   "name": "@osdk/functions",
-  "version": "1.30.0",
+  "version": "1.34.0",
   "description": "",
   "access": "public",
   "license": "Apache-2.0",
@@ -82,7 +82,7 @@
   },
   "devDependencies": {
     "@microsoft/api-documenter": "^7.26.32",
-    "@microsoft/api-extractor": "^7.52.11",
+    "@microsoft/api-extractor": "^7.61.1",
     "@osdk/client.test.ontology": "workspace:~",
     "@osdk/monorepo.api-extractor": "workspace:~",
     "@osdk/monorepo.tsconfig": "workspace:~",

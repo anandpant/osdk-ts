@@ -20,8 +20,8 @@ import type {
   SharedPropertyTypeGothamMapping,
   Visibility,
 } from "@osdk/client.unstable";
-import invariant from "tiny-invariant";
 
+import { createValidationIssueCollector } from "../validation.js";
 import { cloneDefinition } from "./cloneDefinition.js";
 import type { EntityPermission } from "./common/EntityPermission.js";
 import { OntologyEntityTypeEnum } from "./common/OntologyEntityTypeEnum.js";
@@ -30,6 +30,7 @@ import {
   ontologyDefinition,
   updateOntology,
 } from "./defineOntology.js";
+import { applyDecimalDefaults } from "./properties/applyDecimalDefaults.js";
 import type { Nullability } from "./properties/Nullability.js";
 import { type PropertyTypeType } from "./properties/PropertyTypeType.js";
 import type { ReducerType } from "./properties/ReducerType.js";
@@ -65,15 +66,20 @@ export interface SharedPropertyTypeDefinition {
 export function defineSharedPropertyType(
   sptDefInput: SharedPropertyTypeDefinition,
 ): SharedPropertyType {
+  const collector = createValidationIssueCollector();
   const sptDef = cloneDefinition(sptDefInput);
   const apiName = namespace + sptDef.apiName;
-  invariant(
+  collector.check(
     ontologyDefinition[OntologyEntityTypeEnum.SHARED_PROPERTY_TYPE][apiName] ===
       undefined,
-    `Shared property type ${apiName} already exists`,
+    {
+      code: "duplicate_definition",
+      message: `Shared property type ${apiName} already exists`,
+      path: ["apiName"],
+    },
   );
 
-  invariant(
+  collector.check(
     !shouldNotHaveRenderHints(sptDef.type) ||
       !hasRenderHints(sptDef.typeClasses),
     `Shared property type ${apiName} of type '${getPropertyTypeName(
@@ -83,6 +89,7 @@ export function defineSharedPropertyType(
 
   const fullSpt: SharedPropertyType = {
     ...sptDef,
+    type: applyDecimalDefaults(sptDef.type),
     apiName,
     nonNameSpacedApiName: sptDef.apiName,
     displayName: sptDef.displayName ?? sptDef.apiName, // This way the non-namespaced api name is the display name (maybe not ideal)
@@ -92,8 +99,9 @@ export function defineSharedPropertyType(
     __type: OntologyEntityTypeEnum.SHARED_PROPERTY_TYPE,
   };
   const context = `Shared property type "${apiName}"`;
-  validateDisplayMetadataLengths(fullSpt, context);
-  validateStructFieldMetadata(fullSpt.type, context);
+  validateDisplayMetadataLengths(fullSpt, context, collector);
+  validateStructFieldMetadata(fullSpt.type, context, collector);
+  collector.throwIfAnyIssues();
   updateOntology(fullSpt);
   return fullSpt;
 }

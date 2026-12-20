@@ -1,6 +1,6 @@
 {
   "name": "@osdk/unit-testing",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "",
   "access": "public",
   "license": "Apache-2.0",
@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@microsoft/api-documenter": "^7.26.32",
-    "@microsoft/api-extractor": "^7.52.11",
+    "@microsoft/api-extractor": "^7.61.1",
     "@osdk/api": "workspace:~",
     "@osdk/client": "workspace:~",
     "@osdk/client.test.ontology": "workspace:~",

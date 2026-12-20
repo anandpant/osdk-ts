@@ -36,7 +36,7 @@ import {
 import { defineFunctionBackedAction } from "./defineFunctionBackedAction.js";
 import { defineInterfaceImplementation } from "./defineInterfaceImplementation.js";
 import type { FunctionsIr } from "./defineOntologyV2.js";
-import { defineOntologyV2 } from "./defineOntologyV2.js";
+import { defineOntologyV2, setFunctionsIr } from "./defineOntologyV2.js";
 
 const NAMESPACE = "com.palantir.";
 const ACTION_NAME = "create-task";
@@ -483,10 +483,14 @@ describe("interface action type constraints", () => {
         isRequiredParameterOnConcreteAction: true,
         functionBacked: true,
       });
+      const context = {
+        ontology: getOntologyDefinition(),
+        importedTypes: getImportedTypes(),
+      };
       expect(() =>
         convertOntologyDefinition(
-          getOntologyDefinition(),
-          new OntologyRidGeneratorImpl(getImportedTypes()),
+          context,
+          new OntologyRidGeneratorImpl(context),
         ),
       ).not.toThrow();
     });
@@ -612,11 +616,6 @@ function convertFunctionWithParameterRequirement({
 }: {
   required: boolean;
 }) {
-  initializeOntologyState(NAMESPACE);
-  defineTaskImplementation({
-    isRequiredParameterOnConcreteAction: true,
-    functionBacked: true,
-  });
   const functionsIr: FunctionsIr = {
     discoveredFunctions: [
       {
@@ -624,7 +623,9 @@ function convertFunctionWithParameterRequirement({
           type: "typescript",
           typescript: { functionName: "createTask" },
         },
-        inputs: [{ name: "id", dataType: { type: "string" }, required }],
+        inputs: [
+          { name: "id", dataType: { type: "string", string: {} }, required },
+        ],
         output: { type: "void" },
         customTypes: {},
         ontologyProvenance: {
@@ -635,9 +636,23 @@ function convertFunctionWithParameterRequirement({
       },
     ],
   };
-  return convertOntologyDefinition(
-    getOntologyDefinition(),
-    new OntologyRidGeneratorImpl(getImportedTypes()),
-    functionsIr,
-  );
+  initializeOntologyState(NAMESPACE);
+  setFunctionsIr(functionsIr);
+  try {
+    defineTaskImplementation({
+      isRequiredParameterOnConcreteAction: true,
+      functionBacked: true,
+    });
+    const context = {
+      ontology: getOntologyDefinition(),
+      importedTypes: getImportedTypes(),
+    };
+    return convertOntologyDefinition(
+      context,
+      new OntologyRidGeneratorImpl(context),
+      functionsIr,
+    );
+  } finally {
+    setFunctionsIr(undefined);
+  }
 }

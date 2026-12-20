@@ -16,8 +16,12 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { convertActionParameterConditionalOverride } from "../../conversion/toMarketplace/convertActionParameterConditionalOverride.js";
+import type { ActionParameter } from "../action/ActionParameter.js";
+import type { ActionParameterAllowedValues } from "../action/ActionParameterAllowedValues.js";
 import { OntologyEntityTypeEnum } from "../common/OntologyEntityTypeEnum.js";
 import {
+  type ActionTypeDefinition,
   CREATE_INTERFACE_OBJECT_PARAMETER,
   CREATE_OR_MODIFY_OBJECT_PARAMETER,
   defineAction,
@@ -36,16 +40,229 @@ import { defineLink } from "../defineLink.js";
 import { defineModifyInterfaceObjectAction } from "../defineModifyInterfaceObjectAction.js";
 import { defineModifyObjectAction } from "../defineModifyObjectAction.js";
 import { defineObject } from "../defineObject.js";
-import { defineOntology, dumpOntologyFullMetadata } from "../defineOntology.js";
+import {
+  defineOntology,
+  dumpOntologyFullMetadata,
+  extractAllowedValues,
+  ontologyDefinition,
+} from "../defineOntology.js";
 import { defineSharedPropertyType } from "../defineSpt.js";
 import { importOntologyEntity } from "../importOntologyEntity.js";
 import { type InterfaceType } from "../interface/InterfaceType.js";
+import type { ObjectType } from "../object/ObjectType.js";
+import type { ObjectTypeDefinition } from "../object/ObjectTypeDefinition.js";
 import { type SharedPropertyType } from "../properties/SharedPropertyType.js";
+import { expectValidationIssues } from "./testUtils.js";
+
+function stringParameter(id: string): ActionParameter {
+  return {
+    id,
+    displayName: id,
+    type: "string",
+    validation: { allowedValues: { type: "text" } },
+  };
+}
+
+function actionDefinition(): ActionTypeDefinition {
+  return {
+    apiName: "action",
+    displayName: "Action",
+    status: "active",
+    rules: [
+      {
+        type: "addObjectRule",
+        addObjectRule: {
+          objectTypeId: "com.palantir.Example",
+          propertyValues: {},
+          structFieldValues: {},
+        },
+      },
+    ],
+  };
+}
+
+describe("extractAllowedValues", () => {
+  it("maps configuration-free types to their unconstrained variant", () => {
+    expect(extractAllowedValues({ type: "boolean" })).toEqual({
+      type: "boolean",
+      boolean: { type: "boolean", boolean: {} },
+    });
+    expect(extractAllowedValues({ type: "attachment" })).toEqual({
+      type: "attachment",
+      attachment: { type: "attachment", attachment: {} },
+    });
+  });
+
+  it("delegates struct allowed values to the struct fields", () => {
+    expect(extractAllowedValues({ type: "struct" })).toEqual({
+      type: "struct",
+      struct: {
+        type: "delegateToAllowedStructFieldValues",
+        delegateToAllowedStructFieldValues: {},
+      },
+    });
+  });
+
+  it("throws on unknown allowed values type", () => {
+    expect(() =>
+      extractAllowedValues({
+        type: "string",
+      } as unknown as ActionParameterAllowedValues),
+    ).toThrow("Unknown allowed values type: string");
+  });
+
+  it("throws on unknown allowed values type in conditional override constraint", () => {
+    expect(() =>
+      convertActionParameterConditionalOverride(
+        {
+          type: "constraint",
+          condition: { type: "group", name: "testGroup" },
+          constraint: { type: "string" },
+        } as unknown as Parameters<
+          typeof convertActionParameterConditionalOverride
+        >[0],
+        { allowedValues: { type: "text" } },
+      ),
+    ).toThrow("Unknown allowed values type: string");
+  });
+});
 
 describe("Action Types", () => {
   beforeEach(async () => {
     await defineOntology("com.palantir.", () => {}, undefined);
   });
+  it("collects action and metadata failures without replacing an existing action", () => {
+    const existing = defineAction(actionDefinition());
+    const definition: ActionTypeDefinition = {
+      ...actionDefinition(),
+      rules: [],
+      parameters: [stringParameter("duplicate"), stringParameter("duplicate")],
+      displayName: "x".repeat(2001),
+    };
+    expectValidationIssues(
+      () => defineAction(definition),
+      [
+        "is already defined",
+        "Parameter ids must be unique",
+        "must have at least one logic rule",
+        "displayName must be at most",
+      ],
+    );
+    expect(ontologyDefinition.ACTION_TYPE[existing.apiName]).toBe(existing);
+  });
+
+  it.each(["missing", "value"])(
+    "rejects an invalid interface target (%s) without registering or mutating input",
+    (parameterId) => {
+      const definition: ActionTypeDefinition = {
+        ...actionDefinition(),
+        parameters: [stringParameter("value")],
+        rules: [
+          {
+            type: "modifyInterfaceRule",
+            modifyInterfaceRule: {
+              interfaceApiName: "Missing",
+              interfaceObjectToModifyParameter: parameterId,
+              sharedPropertyValues: {},
+              interfacePropertyValues: {},
+            },
+          },
+          {
+            type: "addInterfaceRule",
+            addInterfaceRule: {
+              interfaceApiName: "Missing",
+              objectTypeParameter: "value",
+              sharedPropertyValues: {},
+              interfacePropertyValues: {},
+            },
+          },
+        ],
+      };
+      const original = structuredClone(definition);
+      expectValidationIssues(
+        () => defineAction(definition),
+        [
+          ...(parameterId === "missing"
+            ? ['Parameters ["missing"] were referenced but not defined']
+            : []),
+          "Interface object to modify parameter must be an interface reference",
+        ],
+      );
+      expect(ontologyDefinition.ACTION_TYPE).toEqual({});
+      expect(definition).toEqual(original);
+    },
+  );
+
+  it("includes earlier condition issues when a nested prerequisite fails", () => {
+    expectValidationIssues(
+      () =>
+        defineAction({
+          ...actionDefinition(),
+          parameters: [
+            {
+              ...stringParameter("first"),
+              validation: {
+                conditionalOverrides: [
+                  {
+                    type: "visibility",
+                    condition: {
+                      type: "and",
+                      conditions: [
+                        {
+                          type: "parameter",
+                          parameterId: "second",
+                          matches: {
+                            type: "parameterId",
+                            parameterId: "first",
+                          },
+                        },
+                        {
+                          type: "or",
+                          conditions: [
+                            {
+                              type: "parameter",
+                              parameterId: "missingCondition",
+                              matches: {
+                                type: "parameterId",
+                                parameterId: "first",
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+            stringParameter("second"),
+          ],
+        }),
+      [
+        "is referencing later parameter second",
+        "is referencing unknown parameter missingCondition",
+      ],
+    );
+  });
+
+  it("includes earlier issues when ordering references an unknown parameter", () => {
+    expectValidationIssues(
+      () =>
+        defineAction({
+          ...actionDefinition(),
+          parameterOrdering: ["unknown"],
+          parameters: [
+            stringParameter("duplicate"),
+            stringParameter("duplicate"),
+          ],
+        }),
+      [
+        "Parameter ids must be unique",
+        "ordering references unknown parameter unknown",
+      ],
+    );
+  });
+
   it("pairs a listLength interface target with listLengthValidation, not scalar required", () => {
     const person = defineInterface({
       apiName: "Person",
@@ -82,10 +299,14 @@ describe("Action Types", () => {
     });
   });
   it("Concrete actions are properly defined", () => {
-    const exampleAction = defineAction({
+    defineAction({
       apiName: "foo",
       displayName: "exampleAction",
       status: "active",
+      isolationSettings: {
+        isolationMode: { type: "snapshotIsolation", snapshotIsolation: {} },
+        retrySettings: { type: "default", default: {} },
+      },
       rules: [
         {
           type: "addOrModifyObjectRuleV2",
@@ -116,12 +337,12 @@ describe("Action Types", () => {
 
   describe("Interface Actions", () => {
     it("Interface actions are properly defined", () => {
-      const foo = defineInterface({
+      defineInterface({
         apiName: "foo",
         displayName: "foo",
         properties: {},
       });
-      const exampleAction = defineAction({
+      defineAction({
         apiName: "foo",
         displayName: "exampleAction",
         status: "active",
@@ -210,12 +431,12 @@ describe("Action Types", () => {
         ],
       });
 
-      const createActionWithObjectType = defineCreateInterfaceObjectAction({
+      defineCreateInterfaceObjectAction({
         interfaceType: exampleInterface,
         objectType: exampleObjectType,
       });
 
-      const modifyAction = defineModifyInterfaceObjectAction({
+      defineModifyInterfaceObjectAction({
         interfaceType: exampleInterface,
         objectType: exampleObjectType,
       });
@@ -242,11 +463,11 @@ describe("Action Types", () => {
           spt2,
         },
       });
-      const createAction = defineCreateInterfaceObjectAction({
+      defineCreateInterfaceObjectAction({
         interfaceType: exampleInterface,
         useNonNamespacedParameters: true,
       });
-      const createActionWithOverrides = defineCreateInterfaceObjectAction({
+      defineCreateInterfaceObjectAction({
         interfaceType: exampleInterface,
         apiName: "create-with-overrides",
         useNonNamespacedParameters: true,
@@ -293,11 +514,11 @@ describe("Action Types", () => {
         parameterOrdering: ["overridden", spt1.nonNameSpacedApiName],
       });
 
-      const modifyAction = defineModifyInterfaceObjectAction({
+      defineModifyInterfaceObjectAction({
         interfaceType: exampleInterface,
         useNonNamespacedParameters: true,
       });
-      const modifyActionWithOverrides = defineModifyInterfaceObjectAction({
+      defineModifyInterfaceObjectAction({
         interfaceType: exampleInterface,
         apiName: "modify-with-overrides",
         useNonNamespacedParameters: true,
@@ -354,10 +575,10 @@ describe("Action Types", () => {
           property1: { type: "string" },
         },
       });
-      const createAction = defineCreateInterfaceObjectAction({
+      defineCreateInterfaceObjectAction({
         interfaceType: exampleInterface,
       });
-      const modifyAction = defineModifyInterfaceObjectAction({
+      defineModifyInterfaceObjectAction({
         interfaceType: exampleInterface,
       });
 
@@ -371,7 +592,7 @@ describe("Action Types", () => {
           property1: { type: "string" },
         },
       });
-      const deleteAction = defineDeleteInterfaceObjectAction({
+      defineDeleteInterfaceObjectAction({
         interfaceType: exampleInterface,
       });
 
@@ -385,7 +606,7 @@ describe("Action Types", () => {
           property1: { type: "string" },
         },
       });
-      const deleteAction = defineDeleteInterfaceObjectAction({
+      defineDeleteInterfaceObjectAction({
         interfaceType: exampleInterface,
         apiName: "custom-delete-api-name",
         displayName: "Custom Delete Action",
@@ -402,7 +623,7 @@ describe("Action Types", () => {
           property1: { type: "string" },
         },
       });
-      const deleteAction = defineDeleteInterfaceObjectAction({
+      defineDeleteInterfaceObjectAction({
         interfaceType: exampleInterface,
         actionLevelValidation: [
           {
@@ -479,7 +700,7 @@ describe("Action Types", () => {
           property3: { type: "string" },
         },
       });
-      const createAction = defineCreateInterfaceObjectAction({
+      defineCreateInterfaceObjectAction({
         interfaceType: exampleInterface,
         apiName: "custom-api-name-1",
         displayName: "Custom Create Action",
@@ -555,7 +776,7 @@ describe("Action Types", () => {
           },
         },
       });
-      const modifyAction = defineModifyInterfaceObjectAction({
+      defineModifyInterfaceObjectAction({
         interfaceType: exampleInterface,
         apiName: "custom-api-name-2",
         displayName: "Custom Modify Action",
@@ -631,7 +852,7 @@ describe("Action Types", () => {
       expect(dumpOntologyFullMetadata()).toMatchSnapshot();
     });
 
-    it("Interface actions validate SPT existence", () => {
+    it("Interface actions validate SPT existence for local and imported interfaces", () => {
       const spt = defineSharedPropertyType({
         apiName: "spt",
         type: "string",
@@ -703,6 +924,39 @@ describe("Action Types", () => {
         __type: "INTERFACE_TYPE",
       } as unknown as InterfaceType;
       importOntologyEntity(importedInterface);
+      const importedAction = defineModifyInterfaceObjectAction({
+        interfaceType: importedInterface,
+      });
+      expect(ontologyDefinition.ACTION_TYPE[importedAction.apiName]).toBe(
+        importedAction,
+      );
+      expectValidationIssues(
+        () =>
+          defineAction({
+            ...importedAction,
+            apiName: "invalid-imported-action",
+            rules: [
+              {
+                type: "modifyInterfaceRule",
+                modifyInterfaceRule: {
+                  interfaceApiName: importedInterface.apiName,
+                  interfaceObjectToModifyParameter:
+                    MODIFY_INTERFACE_OBJECT_PARAMETER,
+                  sharedPropertyValues: {
+                    "com.palantir.other.invalid.spt": {
+                      type: "staticValue",
+                      staticValue: { type: "string", string: "value" },
+                    },
+                  },
+                  interfacePropertyValues: {},
+                },
+              },
+            ],
+          }),
+        [
+          "Shared property type com.palantir.other.invalid.spt does not exist in interface type com.palantir.other.ontology.event.Event",
+        ],
+      );
       const interfaceType = defineInterface({
         apiName: "interfaceType",
         properties: {
@@ -779,7 +1033,10 @@ describe("Action Types", () => {
           ],
         }),
       ).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Shared property type com.palantir.other.invalid.spt does not exist in interface type com.palantir.interfaceType]`,
+        `
+        [MakerValidationError: [validation_error] Shared property type com.palantir.other.invalid.spt does not exist in interface type com.palantir.interfaceType
+        [validation_error] Shared property type com.palantir.other does not exist in interface type com.palantir.interfaceType]
+      `,
       );
       expect(() =>
         defineCreateInterfaceObjectAction({ interfaceType }),
@@ -808,7 +1065,7 @@ describe("Action Types", () => {
             spt,
           },
         });
-        const action = defineAction({
+        defineAction({
           apiName: "action",
           displayName: "action",
           status: "active",
@@ -863,7 +1120,7 @@ describe("Action Types", () => {
           ],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Shared property type com.palantir.other.ontology.pulseRepetitionIntervalSecs does not exist in interface type com.palantir.interfaceType]`,
+        `[MakerValidationError: [validation_error] Shared property type com.palantir.other.ontology.pulseRepetitionIntervalSecs does not exist in interface type com.palantir.interfaceType]`,
       );
     });
 
@@ -879,7 +1136,7 @@ describe("Action Types", () => {
         },
       });
       expect(() => {
-        const createAction = defineCreateInterfaceObjectAction({
+        defineCreateInterfaceObjectAction({
           interfaceType: sampleInterface,
           parameterConfiguration: {
             custom_parameter: {
@@ -888,10 +1145,10 @@ describe("Action Types", () => {
           },
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Parameter custom_parameter does not exist as a property on com.palantir.sampleInterface and its type is not explicitly defined]`,
+        `[MakerValidationError: [validation_error] Parameter custom_parameter does not exist as a property on com.palantir.sampleInterface and its type is not explicitly defined]`,
       );
       expect(() => {
-        const createAction = defineModifyInterfaceObjectAction({
+        defineModifyInterfaceObjectAction({
           interfaceType: sampleInterface,
           parameterConfiguration: {
             custom_parameter: {
@@ -900,10 +1157,10 @@ describe("Action Types", () => {
           },
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Parameter custom_parameter does not exist as a property on com.palantir.sampleInterface and its type is not explicitly defined]`,
+        `[MakerValidationError: [validation_error] Parameter custom_parameter does not exist as a property on com.palantir.sampleInterface and its type is not explicitly defined]`,
       );
       expect(() => {
-        const createAction = defineCreateInterfaceObjectAction({
+        defineCreateInterfaceObjectAction({
           interfaceType: sampleInterface,
           apiName: "test-create-interface0",
           parameterConfiguration: {
@@ -915,7 +1172,7 @@ describe("Action Types", () => {
         });
       }).not.toThrow();
       expect(() => {
-        const createAction = defineModifyInterfaceObjectAction({
+        defineModifyInterfaceObjectAction({
           interfaceType: sampleInterface,
           apiName: "test-modify-interface0",
           parameterConfiguration: {
@@ -927,7 +1184,7 @@ describe("Action Types", () => {
         });
       }).not.toThrow();
       expect(() => {
-        const createAction = defineCreateInterfaceObjectAction({
+        defineCreateInterfaceObjectAction({
           interfaceType: sampleInterface,
           parameterConfiguration: {
             [property1.apiName]: {
@@ -937,7 +1194,7 @@ describe("Action Types", () => {
         });
       }).not.toThrow();
       expect(() => {
-        const createAction = defineModifyInterfaceObjectAction({
+        defineModifyInterfaceObjectAction({
           interfaceType: sampleInterface,
           parameterConfiguration: {
             [property1.apiName]: {
@@ -948,7 +1205,7 @@ describe("Action Types", () => {
       }).not.toThrow();
 
       expect(() => {
-        const createAction = defineCreateInterfaceObjectAction({
+        defineCreateInterfaceObjectAction({
           interfaceType: sampleInterface,
           nonParameterMappings: {
             custom_parameter: {
@@ -961,10 +1218,10 @@ describe("Action Types", () => {
           },
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
+        `[MakerValidationError: [validation_error] Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
       );
       expect(() => {
-        const createAction = defineModifyInterfaceObjectAction({
+        defineModifyInterfaceObjectAction({
           interfaceType: sampleInterface,
           nonParameterMappings: {
             custom_parameter: {
@@ -977,10 +1234,10 @@ describe("Action Types", () => {
           },
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
+        `[MakerValidationError: [validation_error] Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
       );
       expect(() => {
-        const createAction = defineCreateInterfaceObjectAction({
+        defineCreateInterfaceObjectAction({
           interfaceType: sampleInterface,
           apiName: "test-create-interface1",
           nonParameterMappings: {
@@ -995,7 +1252,7 @@ describe("Action Types", () => {
         });
       }).not.toThrow();
       expect(() => {
-        const createAction = defineModifyInterfaceObjectAction({
+        defineModifyInterfaceObjectAction({
           interfaceType: sampleInterface,
           apiName: "test-modify-interface1",
           nonParameterMappings: {
@@ -1011,30 +1268,30 @@ describe("Action Types", () => {
       }).not.toThrow();
 
       expect(() => {
-        const createAction = defineCreateInterfaceObjectAction({
+        defineCreateInterfaceObjectAction({
           interfaceType: sampleInterface,
           excludedProperties: ["custom_parameter"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
+        `[MakerValidationError: [validation_error] Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
       );
       expect(() => {
-        const createAction = defineModifyInterfaceObjectAction({
+        defineModifyInterfaceObjectAction({
           interfaceType: sampleInterface,
           excludedProperties: ["custom_parameter"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
+        `[MakerValidationError: [validation_error] Property custom_parameter does not exist as a property on com.palantir.sampleInterface]`,
       );
       expect(() => {
-        const createAction = defineCreateInterfaceObjectAction({
+        defineCreateInterfaceObjectAction({
           interfaceType: sampleInterface,
           apiName: "test-create-interface2",
           excludedProperties: ["property1"],
         });
       }).not.toThrow();
       expect(() => {
-        const createAction = defineModifyInterfaceObjectAction({
+        defineModifyInterfaceObjectAction({
           interfaceType: sampleInterface,
           apiName: "test-modify-interface2",
           excludedProperties: ["property1"],
@@ -1053,7 +1310,7 @@ describe("Action Types", () => {
           property1,
         },
       });
-      const createAction = defineCreateInterfaceObjectAction({
+      defineCreateInterfaceObjectAction({
         interfaceType: sampleInterface,
         sections: [
           {
@@ -1073,7 +1330,7 @@ describe("Action Types", () => {
           },
         ],
       });
-      const modifyAction = defineModifyInterfaceObjectAction({
+      defineModifyInterfaceObjectAction({
         interfaceType: sampleInterface,
         sections: [
           {
@@ -1099,7 +1356,7 @@ describe("Action Types", () => {
 
   describe("Object Actions", () => {
     it("carries decimal precision and scale into derived parameters", () => {
-      const objectType = defineObject({
+      const input = {
         titlePropertyApiName: "id",
         displayName: "Price",
         pluralDisplayName: "Prices",
@@ -1109,22 +1366,47 @@ describe("Action Types", () => {
           id: { type: "string" },
           amount: { type: { type: "decimal", precision: 3, scale: 2 } },
           total: { type: { type: "decimal", precision: 12 } },
+          fraction: { type: { type: "decimal", scale: 3 } },
+          wholeRates: { type: { type: "decimal", scale: 0 }, array: true },
           bare: { type: "decimal" },
+          bareRates: { type: "decimal", array: true },
           unset: { type: { type: "decimal" } },
+          unsetRates: { type: { type: "decimal" }, array: true },
           rates: {
             type: { type: "decimal", precision: 10, scale: 4 },
             array: true,
           },
         },
+      } satisfies ObjectTypeDefinition;
+      const objectType = defineObject(input);
+      const expectedBareType = { type: "decimal", precision: 5, scale: 2 };
+      expect(objectType.properties?.bare.type).toEqual(expectedBareType);
+      expect(objectType.properties?.unset.type).toEqual(expectedBareType);
+      expect(
+        ontologyDefinition.OBJECT_TYPE[objectType.apiName].properties?.find(
+          (property) => property.apiName === "bare",
+        )?.type,
+      ).toEqual(expectedBareType);
+      expect(input.properties.bare.type).toBe("decimal");
+      expect(input.properties.unset.type).toEqual({ type: "decimal" });
+      expect(input.properties.total.type).toEqual({
+        type: "decimal",
+        precision: 12,
+      });
+      expect(input.properties.wholeRates.type).toEqual({
+        type: "decimal",
+        scale: 0,
       });
 
       defineCreateObjectAction({ objectType });
       defineModifyObjectAction({ objectType });
+      defineCreateOrModifyObjectAction({ objectType });
 
       const { actionTypes } = dumpOntologyFullMetadata().ontology;
       for (const apiName of [
         "com.palantir.create-object-price",
         "com.palantir.modify-object-price",
+        "com.palantir.create-or-modify-price",
       ]) {
         const { actionType } = actionTypes[apiName];
         const { parameters } = actionType.metadata;
@@ -1137,17 +1419,131 @@ describe("Action Types", () => {
           type: "decimal",
           decimal: { precision: 12, scale: 2 },
         });
-        expect(parameters.bare.type).toEqual({ type: "decimal", decimal: {} });
-        expect(parameters.unset.type).toEqual({ type: "decimal", decimal: {} });
+        expect(parameters.fraction.type).toEqual({
+          type: "decimal",
+          decimal: { precision: 5, scale: 3 },
+        });
+        expect(parameters.wholeRates.type).toEqual({
+          type: "decimalList",
+          decimalList: { precision: 5, scale: 0 },
+        });
+        expect(parameters.bare.type).toEqual({
+          type: "decimal",
+          decimal: { precision: 5, scale: 2 },
+        });
+        expect(parameters.bareRates.type).toEqual({
+          type: "decimalList",
+          decimalList: { precision: 5, scale: 2 },
+        });
+        expect(parameters.unset.type).toEqual({
+          type: "decimal",
+          decimal: { precision: 5, scale: 2 },
+        });
+        expect(parameters.unsetRates.type).toEqual({
+          type: "decimalList",
+          decimalList: { precision: 5, scale: 2 },
+        });
         expect(parameters.rates.type).toEqual({
           type: "decimalList",
           decimalList: { precision: 10, scale: 4 },
         });
-        for (const id of ["amount", "total", "bare", "unset", "rates"]) {
+        for (const id of [
+          "amount",
+          "total",
+          "fraction",
+          "wholeRates",
+          "bare",
+          "bareRates",
+          "unset",
+          "unsetRates",
+          "rates",
+        ]) {
           expect(
             parameterValidations[id].defaultValidation.validation.allowedValues,
           ).toEqual({ type: "range", range: { type: "range", range: {} } });
         }
+      }
+    });
+
+    it("preserves supplied bounds without defaulting imported decimals", () => {
+      const objectType: ObjectType = {
+        __type: OntologyEntityTypeEnum.OBJECT_TYPE,
+        apiName: "com.example.Price",
+        displayName: "Price",
+        pluralDisplayName: "Prices",
+        primaryKeyPropertyApiName: "id",
+        titlePropertyApiName: "id",
+        properties: [
+          { apiName: "id", displayName: "Id", type: "string" },
+          { apiName: "bare", displayName: "Bare", type: "decimal" },
+          { apiName: "unset", displayName: "Unset", type: { type: "decimal" } },
+          {
+            apiName: "amount",
+            displayName: "Amount",
+            type: { type: "decimal", precision: 12, scale: 0 },
+          },
+          {
+            apiName: "rates",
+            displayName: "Rates",
+            type: { type: "decimal", scale: 8 },
+            array: true,
+          },
+        ],
+      };
+      importOntologyEntity(objectType);
+      const action = defineModifyObjectAction({ objectType });
+      const { parameters } =
+        dumpOntologyFullMetadata().ontology.actionTypes[action.apiName]
+          .actionType.metadata;
+      expect(parameters.bare.type).toEqual({ type: "decimal", decimal: {} });
+      expect(parameters.unset.type).toEqual({ type: "decimal", decimal: {} });
+      expect(parameters.amount.type).toEqual({
+        type: "decimal",
+        decimal: { precision: 12, scale: 0 },
+      });
+      expect(parameters.rates.type).toEqual({
+        type: "decimalList",
+        decimalList: { scale: 8 },
+      });
+    });
+
+    it("preserves imported SPT bounds on local object and interface parameters", () => {
+      const sharedPropertyType: SharedPropertyType = {
+        __type: OntologyEntityTypeEnum.SHARED_PROPERTY_TYPE,
+        apiName: "com.example.amount",
+        nonNameSpacedApiName: "amount",
+        type: { type: "decimal", precision: 12, scale: 0 },
+      };
+      importOntologyEntity(sharedPropertyType);
+      const objectType = defineObject({
+        apiName: "price",
+        displayName: "Price",
+        pluralDisplayName: "Prices",
+        primaryKeyPropertyApiName: "id",
+        titlePropertyApiName: "id",
+        properties: {
+          id: { type: "string" },
+          amount: { type: "decimal", sharedPropertyType },
+        },
+      });
+      expect(objectType.properties?.amount.type).toEqual({
+        type: "decimal",
+        precision: 12,
+        scale: 0,
+      });
+      const interfaceType = defineInterface({
+        apiName: "priceInterface",
+        properties: { amount: sharedPropertyType },
+      });
+      for (const action of [
+        defineCreateObjectAction({ objectType }),
+        defineCreateInterfaceObjectAction({ interfaceType }),
+      ]) {
+        expect(action.parameters).toContainEqual(
+          expect.objectContaining({
+            type: { type: "decimal", decimal: { precision: 12, scale: 0 } },
+          }),
+        );
       }
     });
 
@@ -1379,16 +1775,16 @@ describe("Action Types", () => {
         },
       });
 
-      const createObjectActionType = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: exampleObjectType,
       });
-      const modifyObjectActionType = defineModifyObjectAction({
+      defineModifyObjectAction({
         objectType: exampleObjectType,
       });
-      const deleteObjectActionType = defineDeleteObjectAction({
+      defineDeleteObjectAction({
         objectType: exampleObjectType,
       });
-      const createOrModifyObjectActionType = defineCreateOrModifyObjectAction({
+      defineCreateOrModifyObjectAction({
         objectType: exampleObjectType,
       });
 
@@ -1410,7 +1806,7 @@ describe("Action Types", () => {
         },
       });
 
-      const createObjectActionType = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: exampleObjectType,
         actionLevelValidation: [
           {
@@ -1494,7 +1890,7 @@ describe("Action Types", () => {
         },
       });
 
-      const modifyObjectActionType = defineModifyObjectAction({
+      defineModifyObjectAction({
         objectType: exampleObjectType,
         actionLevelValidation: [
           {
@@ -1574,7 +1970,7 @@ describe("Action Types", () => {
         },
       });
 
-      const createOrModifyObjectActionType = defineCreateOrModifyObjectAction({
+      defineCreateOrModifyObjectAction({
         objectType: exampleObjectType,
         actionLevelValidation: [
           {
@@ -1672,7 +2068,7 @@ describe("Action Types", () => {
         },
       });
 
-      const createObjectActionType = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: exampleObjectType,
         nonParameterMappings: {
           fizz: {
@@ -1683,7 +2079,7 @@ describe("Action Types", () => {
           },
         },
       });
-      const modifyObjectActionType = defineModifyObjectAction({
+      defineModifyObjectAction({
         objectType: exampleObjectType,
         nonParameterMappings: {
           fizz: {
@@ -1694,7 +2090,7 @@ describe("Action Types", () => {
           },
         },
       });
-      const createOrModifyObjectActionType = defineCreateOrModifyObjectAction({
+      defineCreateOrModifyObjectAction({
         objectType: exampleObjectType,
         nonParameterMappings: {
           fizz: {
@@ -1721,7 +2117,7 @@ describe("Action Types", () => {
           property2,
         },
       });
-      const createInterfaceObjectAction = defineCreateInterfaceObjectAction({
+      defineCreateInterfaceObjectAction({
         interfaceType: exampleInterface,
         nonParameterMappings: {
           [property1.apiName]: {
@@ -1732,7 +2128,7 @@ describe("Action Types", () => {
           },
         },
       });
-      const modifyInterfaceObjectAction = defineModifyInterfaceObjectAction({
+      defineModifyInterfaceObjectAction({
         interfaceType: exampleInterface,
         nonParameterMappings: {
           [property1.apiName]: {
@@ -1760,7 +2156,7 @@ describe("Action Types", () => {
         },
       });
       expect(() => {
-        const createAction = defineCreateObjectAction({
+        defineCreateObjectAction({
           objectType: sampleObject,
           parameterConfiguration: {
             name: {
@@ -1769,13 +2165,23 @@ describe("Action Types", () => {
             custom_parameter: {
               displayName: "My Custom Param",
             },
+            other_custom_parameter: {},
+          },
+          excludedProperties: ["unknown_property"],
+          nonParameterMappings: {
+            missing_property: { type: "currentUser" },
           },
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Parameter custom_parameter does not exist as a property on com.palantir.sampleObject and its type is not explicitly defined]`,
+        `
+        [MakerValidationError: [validation_error] Parameter custom_parameter does not exist as a property on com.palantir.sampleObject and its type is not explicitly defined
+        [validation_error] Parameter other_custom_parameter does not exist as a property on com.palantir.sampleObject and its type is not explicitly defined
+        [validation_error] Property missing_property does not exist as a property on com.palantir.sampleObject
+        [validation_error] Property unknown_property does not exist as a property on com.palantir.sampleObject]
+      `,
       );
       expect(() => {
-        const createAction = defineCreateObjectAction({
+        defineCreateObjectAction({
           objectType: sampleObject,
           nonParameterMappings: {
             custom_parameter: {
@@ -1788,18 +2194,18 @@ describe("Action Types", () => {
           },
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Property custom_parameter does not exist as a property on com.palantir.sampleObject]`,
+        `[MakerValidationError: [validation_error] Property custom_parameter does not exist as a property on com.palantir.sampleObject]`,
       );
       expect(() => {
-        const createAction = defineCreateObjectAction({
+        defineCreateObjectAction({
           objectType: sampleObject,
           excludedProperties: ["custom_parameter"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Property custom_parameter does not exist as a property on com.palantir.sampleObject]`,
+        `[MakerValidationError: [validation_error] Property custom_parameter does not exist as a property on com.palantir.sampleObject]`,
       );
       expect(() => {
-        const createAction = defineCreateObjectAction({
+        defineCreateObjectAction({
           objectType: sampleObject,
           actionLevelValidation: [
             {
@@ -1857,12 +2263,12 @@ describe("Action Types", () => {
           },
         }),
       ).toThrowError(
-        "Invariant failed: Default static value for parameter buzz does not match type",
+        "Default static value for parameter buzz does not match type",
       );
     });
 
     it("ModifyObjectRule requires objectToModify parameter", () => {
-      const sampleObject = defineObject({
+      defineObject({
         apiName: "sampleObject",
         displayName: "Test Object",
         description: "Sample object description",
@@ -1907,7 +2313,7 @@ describe("Action Types", () => {
           ],
         }),
       ).toThrowError(
-        "Invariant failed: Object to modify parameter must be defined in parameters",
+        "Object to modify parameter must be defined in parameters",
       );
     });
 
@@ -2044,7 +2450,7 @@ describe("Action Types", () => {
     });
 
     it("Conditional overrides on actions are properly defined", () => {
-      const exampleAction = defineAction({
+      defineAction({
         apiName: "foo",
         displayName: "exampleAction",
         status: "active",
@@ -2178,7 +2584,7 @@ describe("Action Types", () => {
           },
         },
       });
-      const createAction = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: sampleObject,
         actionLevelValidation: [
           {
@@ -2213,7 +2619,7 @@ describe("Action Types", () => {
           },
         },
       });
-      const createAction = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: sampleObject,
         actionLevelValidation: [
           {
@@ -2272,10 +2678,10 @@ describe("Action Types", () => {
         },
       });
 
-      const createAction = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: objectWithArrays,
       });
-      const modifyAction = defineModifyObjectAction({
+      defineModifyObjectAction({
         objectType: objectWithArrays,
       });
 
@@ -2295,7 +2701,7 @@ describe("Action Types", () => {
           id: { type: "string" },
         },
       });
-      const createAction = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: sampleObject,
         sections: [
           {
@@ -2332,7 +2738,7 @@ describe("Action Types", () => {
         },
       });
       expect(() => {
-        const createAction = defineCreateObjectAction({
+        defineCreateObjectAction({
           objectType: sampleObject,
           sections: [
             {
@@ -2343,7 +2749,7 @@ describe("Action Types", () => {
           ],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Parameters ["foo"] were referenced but not defined]`,
+        `[MakerValidationError: [validation_error] Parameters ["foo"] were referenced but not defined]`,
       );
     });
 
@@ -2362,34 +2768,34 @@ describe("Action Types", () => {
         },
       });
       expect(() => {
-        const createBadAction = defineCreateObjectAction({
+        defineCreateObjectAction({
           objectType: sampleObject,
           parameterOrdering: ["foo", "id"],
           excludedProperties: ["id"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Action parameter ordering for create-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {id}, Missing parameters in ordering: {name}]`,
+        `[MakerValidationError: [validation_error] Action parameter ordering for create-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {id}, Missing parameters in ordering: {name}]`,
       );
       expect(() => {
-        const createBadAction = defineModifyObjectAction({
+        defineModifyObjectAction({
           objectType: sampleObject,
           // primary keys should not be in modify action orderings
           parameterOrdering: ["foo", "id"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Action parameter ordering for modify-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {id}, Missing parameters in ordering: {name}]`,
+        `[MakerValidationError: [validation_error] Action parameter ordering for modify-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {id}, Missing parameters in ordering: {name}]`,
       );
       expect(() => {
-        const createBadAction = defineCreateOrModifyObjectAction({
+        defineCreateOrModifyObjectAction({
           objectType: sampleObject,
           // primary keys should not be in create-or-modify action orderings
           parameterOrdering: ["foo", "id"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Action parameter ordering for create-or-modify-sample-object does not match expected parameters. Extraneous parameters in ordering: {id}, Missing parameters in ordering: {name}]`,
+        `[MakerValidationError: [validation_error] Action parameter ordering for create-or-modify-sample-object does not match expected parameters. Extraneous parameters in ordering: {id}, Missing parameters in ordering: {name}]`,
       );
       expect(() => {
-        const createBadAction = defineCreateObjectAction({
+        defineCreateObjectAction({
           objectType: sampleObject,
           nonParameterMappings: {
             foo: {
@@ -2400,10 +2806,10 @@ describe("Action Types", () => {
           parameterOrdering: ["foo", "id"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Action parameter ordering for create-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {foo}, Missing parameters in ordering: {name}]`,
+        `[MakerValidationError: [validation_error] Action parameter ordering for create-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {foo}, Missing parameters in ordering: {name}]`,
       );
       expect(() => {
-        const createBadAction = defineModifyObjectAction({
+        defineModifyObjectAction({
           objectType: sampleObject,
           nonParameterMappings: {
             foo: {
@@ -2414,10 +2820,10 @@ describe("Action Types", () => {
           parameterOrdering: ["foo", "id"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Action parameter ordering for modify-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {foo,id}, Missing parameters in ordering: {name}]`,
+        `[MakerValidationError: [validation_error] Action parameter ordering for modify-object-sample-object does not match expected parameters. Extraneous parameters in ordering: {foo,id}, Missing parameters in ordering: {name}]`,
       );
       expect(() => {
-        const createBadAction = defineCreateOrModifyObjectAction({
+        defineCreateOrModifyObjectAction({
           objectType: sampleObject,
           nonParameterMappings: {
             foo: {
@@ -2428,9 +2834,9 @@ describe("Action Types", () => {
           parameterOrdering: ["foo", "id"],
         });
       }).toThrowErrorMatchingInlineSnapshot(
-        `[Error: Invariant failed: Action parameter ordering for create-or-modify-sample-object does not match expected parameters. Extraneous parameters in ordering: {foo,id}, Missing parameters in ordering: {name}]`,
+        `[MakerValidationError: [validation_error] Action parameter ordering for create-or-modify-sample-object does not match expected parameters. Extraneous parameters in ordering: {foo,id}, Missing parameters in ordering: {name}]`,
       );
-      const createAction = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: sampleObject,
         parameterOrdering: ["foo", "name", "id"],
         parameterConfiguration: {
@@ -2472,7 +2878,7 @@ describe("Action Types", () => {
         },
       });
 
-      const createObjectActionType = defineCreateObjectAction({
+      defineCreateObjectAction({
         objectType: exampleObjectType,
         parameterConfiguration: {
           bar: {

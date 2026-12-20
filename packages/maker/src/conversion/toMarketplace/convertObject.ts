@@ -33,9 +33,10 @@ import {
 import type { EditsHistoryConfig } from "../../api/object/EditsHistoryConfig.js";
 import type { ObjectPropertyType } from "../../api/object/ObjectPropertyType.js";
 import type { ObjectType } from "../../api/object/ObjectType.js";
-import type {
-  DerivedPropertyAggregation,
-  ObjectTypeDatasourceDefinition_derived,
+import {
+  type DerivedPropertyAggregation,
+  type ObjectTypeDatasourceDefinition_derived,
+  resolveBaseDatasource,
 } from "../../api/object/ObjectTypeDatasourceDefinition.js";
 import { resolveDerivedPropertyLinks } from "../../api/object/resolveDerivedPropertyLinks.js";
 import { isExotic } from "../../api/properties/PropertyTypeType.js";
@@ -46,6 +47,14 @@ import { convertObjectPropertyType } from "./convertObjectPropertyType.js";
 export function convertObject(
   objectType: ObjectType,
 ): OntologyIrObjectTypeBlockDataV2 {
+  invariant(
+    (objectType.referenceSources?.length ?? 0) === 0 &&
+      !objectType.properties?.some(
+        (property) => property.reference !== undefined,
+      ),
+    `Object ${objectType.apiName}: explicit media bindings are unsupported in legacy maker conversion`,
+  );
+
   const { derivedDatasources, derivedPropertyNames } =
     extractDerivedDatasources(objectType);
 
@@ -75,6 +84,7 @@ export function convertObject(
       ? mandatoryMarkingNames.reduce((l, r) => l + "/" + r)
       : undefined;
 
+  const baseDatasource = resolveBaseDatasource(objectType.datasources);
   const objectDatasource = buildDatasource(
     objectType.apiName,
     convertDatasourceDefinition(
@@ -82,9 +92,11 @@ export function convertObject(
       (objectType.properties ?? []).filter(
         (prop) => !derivedPropertyNames.includes(prop.apiName),
       ),
+      baseDatasource,
     ),
     classificationInputGroup,
     mandatoryInputGroup,
+    baseDatasource.markingConstraints,
   );
 
   const implementations = objectType.implementsInterfaces ?? [];
@@ -101,6 +113,20 @@ export function convertObject(
           ", ",
         )}. Action type constraint implementation is not yet supported in OAC. Set requireImplementation to false and manually implement the constraint after installation.`,
     );
+  }
+
+  const datasources = [
+    ...propertyDatasources,
+    ...derivedDatasources,
+    objectDatasource,
+  ];
+  const datasourceNames = new Set<string>();
+  for (const { datasourceName } of datasources) {
+    invariant(
+      !datasourceNames.has(datasourceName),
+      `Object "${objectType.apiName}" has more than one datasource named "${datasourceName}".`,
+    );
+    datasourceNames.add(datasourceName);
   }
 
   return {
@@ -144,11 +170,7 @@ export function convertObject(
       })),
       allImplementsInterfaces: {},
     },
-    datasources: [
-      ...propertyDatasources,
-      ...derivedDatasources,
-      objectDatasource,
-    ],
+    datasources,
     entityMetadata: {
       arePatchesEnabled: objectType.editsEnabled ?? false,
       aliases: objectType.aliases ?? [],
@@ -198,6 +220,10 @@ export function extractPropertyDatasource(
     return [];
   }
   const identifier = objectTypeApiName + "." + property.apiName;
+  // Datasource RIDs derive from the name alone and the object datasource takes the object's apiName, so a
+  // same-named property needs a distinct name.
+  const datasourceName =
+    property.apiName === objectTypeApiName ? identifier : property.apiName;
   switch (property.type as string) {
     case "geotimeSeries":
       const geotimeDefinition: OntologyIrObjectTypeDatasourceDefinition = {
@@ -207,7 +233,7 @@ export function extractPropertyDatasource(
           properties: [property.apiName],
         },
       };
-      return [buildDatasource(property.apiName, geotimeDefinition)];
+      return [buildDatasource(datasourceName, geotimeDefinition)];
     case "mediaReference":
       const mediaSetDefinition: OntologyIrObjectTypeDatasourceDefinition = {
         type: "mediaSetView",
@@ -221,7 +247,7 @@ export function extractPropertyDatasource(
             : [],
         },
       };
-      return [buildDatasource(property.apiName, mediaSetDefinition)];
+      return [buildDatasource(datasourceName, mediaSetDefinition)];
     default:
       return [];
   }

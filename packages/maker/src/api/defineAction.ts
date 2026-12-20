@@ -15,24 +15,27 @@
  */
 
 import type {
+  ActionTypeIsolationSettings,
   OntologyIrAddObjectRule,
   OntologyIrInterfacePropertyLogicRuleValue,
+  OntologyIrLogicRuleValue,
   OntologyIrParameterPrefill,
   OntologyIrStructFieldBaseParameterType,
   ParameterId,
 } from "@osdk/client.unstable";
-import invariant from "tiny-invariant";
 
 import { convertConditionDefinition } from "../conversion/toMarketplace/convertConditionDefinition.js";
-import { getObject } from "../conversion/toMarketplace/convertLink.js";
+import {
+  createValidationIssueCollector,
+  type MakerValidationIssueCollector,
+} from "../validation.js";
 import type { ActionLevelValidationDefinition } from "./action/ActionLevelValidationDefinition.js";
 import { type ActionParameter } from "./action/ActionParameter.js";
 import type { ActionParameterAllowedValues } from "./action/ActionParameterAllowedValues.js";
 import type { ActionParameterConfiguration } from "./action/ActionParameterConfiguration.js";
-import {
-  type ActionParameterType,
-  type ActionParameterTypePrimitive,
-  isActionParameterTypePrimitive,
+import type {
+  ActionParameterType,
+  ActionParameterTypePrimitive,
 } from "./action/ActionParameterType.js";
 import type { ActionSection } from "./action/ActionSection.js";
 import type { ActionStatus } from "./action/ActionStatus.js";
@@ -74,8 +77,6 @@ import type { ObjectPropertyTypeUserDefinition } from "./object/ObjectPropertyTy
 import type { ObjectType } from "./object/ObjectType.js";
 import type { ObjectTypeDefinition } from "./object/ObjectTypeDefinition.js";
 import {
-  DEFAULT_DECIMAL_PRECISION,
-  DEFAULT_DECIMAL_SCALE,
   isStruct,
   isVector,
   type PropertyTypeType,
@@ -107,6 +108,7 @@ export type ActionTypeUserDefinition = {
   displayName?: string;
   description?: string;
   status?: ActionStatus;
+  isolationSettings?: ActionTypeIsolationSettings;
   parameterConfiguration?: Record<string, ActionParameterConfiguration>;
   nonParameterMappings?: Record<string, MappingValue>;
   actionLevelValidation?: ActionLevelValidationDefinition;
@@ -130,6 +132,7 @@ export type InterfaceActionTypeUserDefinition = {
   displayName?: string;
   description?: string;
   status?: ActionStatus;
+  isolationSettings?: ActionTypeIsolationSettings;
   parameterConfiguration?: Record<string, ActionParameterConfiguration>;
   nonParameterMappings?: Record<string, MappingValue>;
   actionLevelValidation?: ActionLevelValidationDefinition;
@@ -148,7 +151,11 @@ export type InterfaceActionTypeUserDefinition = {
 };
 
 export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
+  const collector: MakerValidationIssueCollector =
+    createValidationIssueCollector();
   const actionDef = cloneDefinition(actionDefInput);
+  // Namespace normalization rewrites nested rule values, which contain no entity references.
+  actionDef.rules = structuredClone(actionDef.rules);
   const apiName = namespace + actionDef.apiName;
   const parameterIds = (actionDef.parameters ?? []).map((p) => p.id);
 
@@ -156,17 +163,18 @@ export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
     ontologyDefinition[OntologyEntityTypeEnum.ACTION_TYPE][apiName] !==
     undefined
   ) {
-    throw new Error(
+    collector.check(
+      false,
       `Action type with apiName ${actionDef.apiName} is already defined`,
     );
   }
-  invariant(
+  collector.check(
     /^[a-z0-9]+(?:[-.][a-z0-9]+)*$/u.test(actionDef.apiName),
     `Action type apiName "${actionDef.apiName}" must contain lowercase alphanumeric segments separated by hyphens or dots`,
   );
 
   const parameterIdsSet = new Set(parameterIds);
-  invariant(
+  collector.check(
     parameterIdsSet.size === parameterIds.length,
     `Parameter ids must be unique`,
   );
@@ -174,7 +182,7 @@ export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
   const parameterIdsNotFound = Array.from(
     referencedParameterIds(actionDef),
   ).filter((p) => !parameterIdsSet.has(p));
-  invariant(
+  collector.check(
     parameterIdsNotFound.length === 0,
     `Parameters ${JSON.stringify(
       parameterIdsNotFound,
@@ -185,35 +193,34 @@ export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
   const undefinedSectionsInOrdering = (actionDef.formContentOrdering ?? [])
     .flatMap((s) => (s.type === "parameterId" ? [] : [s.sectionId]))
     .filter((sId) => !definedSectionIds.has(sId));
-  invariant(
+  collector.check(
     undefinedSectionsInOrdering.length === 0,
     `Sections [${undefinedSectionsInOrdering}] were referenced in content ordering but not defined`,
   );
 
-  invariant(
+  collector.check(
     actionDef.rules.length > 0,
     `Action type ${actionDef.apiName} must have at least one logic rule`,
   );
   actionDef.rules.forEach((rule) => {
     if (rule.type === "modifyObjectRule") {
-      invariant(
+      collector.check(
         parameterIds.some((id) => id === rule.modifyObjectRule.objectToModify),
         `Object to modify parameter must be defined in parameters`,
       );
     }
     if (rule.type === "deleteObjectRule") {
-      invariant(
+      collector.check(
         parameterIds.some((id) => id === rule.deleteObjectRule.objectToDelete),
         `Object to delete parameter must be defined in parameters`,
       );
     }
     if (rule.type === "modifyInterfaceRule") {
-      // The there must be a parameter for the interface, and the interface there must exist
-      const interfaceParam = actionDef.parameters!.find(
+      const interfaceParam = actionDef.parameters?.find(
         (p) =>
           p.id === rule.modifyInterfaceRule.interfaceObjectToModifyParameter,
       );
-      invariant(
+      collector.assert(
         interfaceParam !== undefined &&
           typeof interfaceParam.type === "object" &&
           (interfaceParam.type.type === "interfaceReference" ||
@@ -224,58 +231,51 @@ export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
         interfaceParam.type.type === "interfaceReference"
           ? interfaceParam.type.interfaceReference.interfaceTypeRid
           : interfaceParam.type.interfaceReferenceList.interfaceTypeRid;
-      invariant(
-        ontologyDefinition.INTERFACE_TYPE[interfaceReference] !== undefined ||
-          importedTypes.INTERFACE_TYPE[interfaceReference] !== undefined,
+      const interfaceType =
+        ontologyDefinition.INTERFACE_TYPE[interfaceReference] ??
+        importedTypes.INTERFACE_TYPE[interfaceReference];
+      collector.assert(
+        interfaceType !== undefined,
         `Interface type ${interfaceReference} does not exist`,
       );
 
-      // All referenced SPTs must exist on the interface
-      const interfaceType =
-        ontologyDefinition.INTERFACE_TYPE[interfaceReference];
-      Object.keys(rule.modifyInterfaceRule.sharedPropertyValues).forEach(
-        (spt) => {
-          invariant(
-            Object.keys(
-              getFlattenedInterfaceProperties(interfaceType),
-            ).includes(spt),
-            `Shared property type ${spt} does not exist in interface type ${interfaceReference}`,
-          );
-        },
+      normalizeSharedPropertyValues(
+        interfaceType,
+        rule.modifyInterfaceRule.sharedPropertyValues,
+        collector,
       );
     }
     if (rule.type === "addInterfaceRule") {
-      // The referenced interface must exist globally
+      const target = rule.addInterfaceRule;
+      if (
+        !Object.hasOwn(importedTypes.INTERFACE_TYPE, target.interfaceApiName)
+      ) {
+        target.interfaceApiName = sanitize(target.interfaceApiName);
+      }
       const interfaceType =
-        ontologyDefinition.INTERFACE_TYPE[
-          rule.addInterfaceRule.interfaceApiName
-        ] ??
-        importedTypes.INTERFACE_TYPE[rule.addInterfaceRule.interfaceApiName];
-      invariant(
+        ontologyDefinition.INTERFACE_TYPE[target.interfaceApiName] ??
+        importedTypes.INTERFACE_TYPE[target.interfaceApiName];
+      collector.assert(
         interfaceType !== undefined,
-        `Interface type ${rule.addInterfaceRule.interfaceApiName} does not exist`,
+        `Interface type ${target.interfaceApiName} does not exist`,
       );
 
-      // All referenced SPTs must exist on the interface
-      Object.keys(rule.addInterfaceRule.sharedPropertyValues).forEach((spt) => {
-        invariant(
-          Object.keys(getFlattenedInterfaceProperties(interfaceType)).includes(
-            spt,
-          ),
-          `Shared property type ${spt} does not exist in interface type ${interfaceType.apiName}`,
-        );
-      });
+      normalizeSharedPropertyValues(
+        interfaceType,
+        target.sharedPropertyValues,
+        collector,
+      );
     }
     if (rule.type === "addInterfaceLinkRuleV2") {
       const ilr = rule.addInterfaceLinkRuleV2;
       const interfaceType =
         ontologyDefinition.INTERFACE_TYPE[ilr.interfaceTypeRid] ??
         importedTypes.INTERFACE_TYPE[ilr.interfaceTypeRid];
-      invariant(
+      collector.assert(
         interfaceType !== undefined,
         `Interface type ${ilr.interfaceTypeRid} does not exist`,
       );
-      invariant(
+      collector.check(
         interfaceType.links.some(
           (link) => link.metadata.apiName === ilr.interfaceLinkTypeRid,
         ),
@@ -295,11 +295,12 @@ export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
     },
     __type: OntologyEntityTypeEnum.ACTION_TYPE,
   } as ActionType;
-  validateActionConfiguration(fullAction);
+  validateActionConfiguration(fullAction, collector);
   const context = `Action type "${apiName}"`;
   validateDisplayMetadataLengths(
     fullAction,
     context,
+    collector,
     ACTION_DISPLAY_NAME_LIMIT,
     ACTION_DESCRIPTION_LIMIT,
   );
@@ -307,6 +308,7 @@ export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
     validateDisplayMetadataLengths(
       parameter,
       `${context}, parameter "${parameter.id}"`,
+      collector,
       ACTION_DISPLAY_NAME_LIMIT,
       ACTION_DESCRIPTION_LIMIT,
     );
@@ -315,10 +317,13 @@ export function defineAction(actionDefInput: ActionTypeDefinition): ActionType {
     validateDisplayMetadataLengths(
       section,
       `${context}, section "${id}"`,
+      collector,
       ACTION_DISPLAY_NAME_LIMIT,
       ACTION_DESCRIPTION_LIMIT,
     );
   }
+
+  collector.throwIfAnyIssues();
   updateOntology(fullAction);
   return fullAction;
 }
@@ -429,6 +434,8 @@ export function createStructFieldValues(
   def: ActionTypeUserDefinition,
   parameters: Array<ActionParameter>,
 ): OntologyIrAddObjectRule["structFieldValues"] {
+  const collector: MakerValidationIssueCollector =
+    createValidationIssueCollector();
   return Object.fromEntries(
     parameters.flatMap((parameter) => {
       const property = getProperty(def.objectType, parameter.id);
@@ -436,7 +443,9 @@ export function createStructFieldValues(
         return [];
       }
 
-      invariant(
+      // Convenience actions build mappings before defineAction runs, so reject
+      // incompatible struct parameters here rather than returning invalid mappings.
+      collector.assert(
         typeof parameter.type === "object" &&
           (parameter.type.type === "struct" ||
             parameter.type.type === "structList"),
@@ -721,6 +730,32 @@ function getTargetParameters(
   return targetParams;
 }
 
+function normalizeSharedPropertyValues(
+  interfaceType: InterfaceType,
+  values: Record<string, OntologyIrLogicRuleValue>,
+  collector: MakerValidationIssueCollector,
+): void {
+  const properties = getFlattenedInterfaceProperties(interfaceType);
+  for (const [key, value] of Object.entries(values)) {
+    // Imported shared properties can have unqualified API names.
+    if (
+      Object.hasOwn(properties, key) &&
+      isInterfaceSharedPropertyType(properties[key])
+    ) {
+      continue;
+    }
+    const spt = sanitize(key);
+    collector.check(
+      Object.hasOwn(properties, spt),
+      `Shared property type ${spt} does not exist in interface type ${interfaceType.apiName}`,
+    );
+    if (spt !== key) {
+      delete values[key];
+      values[spt] = value;
+    }
+  }
+}
+
 function referencedParameterIds(
   actionDef: ActionTypeDefinition,
 ): Set<ParameterId> {
@@ -743,53 +778,38 @@ function referencedParameterIds(
     // when visiting each rule, we also do drive-by namespace prefixing
     switch (rule.type) {
       case "addInterfaceRule":
-        rule.addInterfaceRule.interfaceApiName = sanitize(
-          rule.addInterfaceRule.interfaceApiName,
-        );
-        parameterIds.add(rule.addInterfaceRule.objectTypeParameter);
-        Object.entries(rule.addInterfaceRule.sharedPropertyValues).forEach(
-          ([k, v]) => {
-            if (v.type === "parameterId") {
-              parameterIds.add(v.parameterId);
-            }
-            delete rule.addInterfaceRule.sharedPropertyValues[k];
-            rule.addInterfaceRule.sharedPropertyValues[sanitize(k)] = v;
-          },
-        );
-        break;
-      case "modifyInterfaceRule":
+      case "modifyInterfaceRule": {
+        const target =
+          rule.type === "addInterfaceRule"
+            ? rule.addInterfaceRule
+            : rule.modifyInterfaceRule;
         parameterIds.add(
-          rule.modifyInterfaceRule.interfaceObjectToModifyParameter,
+          "objectTypeParameter" in target
+            ? target.objectTypeParameter
+            : target.interfaceObjectToModifyParameter,
         );
-        Object.entries(rule.modifyInterfaceRule.sharedPropertyValues).forEach(
-          ([k, v]) => {
-            if (v.type === "parameterId") {
-              parameterIds.add(v.parameterId);
-            }
-            delete rule.modifyInterfaceRule.sharedPropertyValues[k];
-            rule.modifyInterfaceRule.sharedPropertyValues[sanitize(k)] = v;
-          },
-        );
+        for (const value of Object.values(target.sharedPropertyValues)) {
+          if (value.type === "parameterId") parameterIds.add(value.parameterId);
+        }
         break;
+      }
       case "addObjectRule":
-        Object.entries(rule.addObjectRule.propertyValues).forEach(([k, v]) => {
+        Object.values(rule.addObjectRule.propertyValues).forEach((v) => {
           if (v.type === "parameterId") {
             parameterIds.add(v.parameterId);
           }
         });
         break;
       case "modifyObjectRule":
-        Object.entries(rule.modifyObjectRule.propertyValues).forEach(
-          ([k, v]) => {
-            if (v.type === "parameterId") {
-              parameterIds.add(v.parameterId);
-            }
-          },
-        );
+        Object.values(rule.modifyObjectRule.propertyValues).forEach((v) => {
+          if (v.type === "parameterId") {
+            parameterIds.add(v.parameterId);
+          }
+        });
         break;
       case "addOrModifyObjectRuleV2":
-        Object.entries(rule.addOrModifyObjectRuleV2.propertyValues).forEach(
-          ([k, v]) => {
+        Object.values(rule.addOrModifyObjectRuleV2.propertyValues).forEach(
+          (v) => {
             if (v.type === "parameterId") {
               parameterIds.add(v.parameterId);
             }
@@ -828,6 +848,9 @@ function referencedParameterIds(
             case "createdObjectReference":
               // references another logic rule by LogicRuleRid, not a parameter
               break;
+            default:
+              ref satisfies never;
+              throw new Error("Unknown object reference type");
           }
         });
         break;
@@ -841,6 +864,40 @@ function referencedParameterIds(
         parameterIds.add(rule.deleteInterfaceLinkRule.sourceObject);
         parameterIds.add(rule.deleteInterfaceLinkRule.targetObject);
         break;
+      case "functionRule":
+        Object.values(rule.functionRule.functionInputValues).forEach((v) => {
+          switch (v.type) {
+            case "parameterId":
+              parameterIds.add(v.parameterId);
+              break;
+            case "objectParameterPropertyValue":
+              parameterIds.add(v.objectParameterPropertyValue.parameterId);
+              break;
+            case "interfaceParameterPropertyValue":
+              parameterIds.add(v.interfaceParameterPropertyValue.parameterId);
+              break;
+            case "staticValue":
+            case "mediaReferenceParameterPropertyValue":
+            case "currentUser":
+            case "currentTime":
+            case "uniqueIdentifier":
+            case "synchronousWebhookOutput":
+            case "scheduleRunRid":
+              break;
+            default:
+              v satisfies never;
+              throw new Error("Unknown function input value type");
+          }
+        });
+        break;
+      case "deleteObjectRule":
+      case "addLinkRule":
+      case "deleteLinkRule":
+      case "scenarioRule":
+        break;
+      default:
+        rule satisfies never;
+        throw new Error("Unknown logic rule type");
     }
   });
   return parameterIds;
@@ -865,10 +922,15 @@ export function extractAllowedValuesFromActionParameterType(
       case "struct":
       case "structList":
         return { type: "struct" };
-      default:
+      case "timestamp":
+      case "timestampList":
+      case "objectTypeReference":
         throw new Error(
           `Inferred allowed values for ${type.type} not yet supported. Please explicitly provide allowed values.`,
         );
+      default:
+        (type) satisfies never;
+        throw new Error("Unknown action parameter type");
     }
   }
   switch (type) {
@@ -909,16 +971,40 @@ export function extractAllowedValuesFromActionParameterType(
     case "attachment":
     case "attachmentList":
       return { type: "attachment" };
-    default:
+    case "marking":
+    case "markingList":
+    case "objectTypeReference":
       throw new Error(
         `Inferred allowed values for ${type} not yet supported. Please explicitly provide allowed values.`,
       );
+    default:
+      (type) satisfies never;
+      throw new Error("Unknown action parameter type");
   }
 }
 
 function extractAllowedValuesFromPropertyType(
   type: PropertyTypeType,
 ): ActionParameterAllowedValues {
+  if (typeof type === "object") {
+    switch (type.type) {
+      case "decimal":
+        return { type: "range" };
+      case "marking":
+        return type.markingType === "CBAC"
+          ? { type: "cbacMarking" }
+          : { type: "mandatoryMarking" };
+      case "string":
+        return { type: "text" };
+      case "struct":
+        return { type: "struct" };
+      case "vector":
+        throw new Error("Vectors are not supported as action parameters yet");
+      default:
+        (type) satisfies never;
+        throw new Error("Unknown type");
+    }
+  }
   switch (type) {
     case "boolean":
       return { type: "boolean" };
@@ -968,23 +1054,8 @@ function extractAllowedValuesFromPropertyType(
     case "attachment":
       return { type: "attachment" };
     default:
-      switch (type.type) {
-        case "decimal":
-          return { type: "range" };
-        case "marking":
-          return type.markingType === "CBAC"
-            ? { type: "cbacMarking" }
-            : { type: "mandatoryMarking" };
-        case "string":
-          return { type: "text" };
-        case "struct":
-          return { type: "struct" };
-        case "vector":
-          throw new Error("Vectors are not supported as action parameters yet");
-        default:
-          throw new Error("Unknown type");
-      }
-      break;
+      (type) satisfies never;
+      throw new Error("Unknown type");
   }
 }
 
@@ -1008,16 +1079,24 @@ function extractActionParameterType(
       case "vector":
         throw new Error("Vectors are not supported as action parameters yet");
       default:
-        throw new Error(`Unknown type`);
+        typeType satisfies never;
+        throw new Error("Unknown type");
     }
   }
-  if (
-    typeof typeType === "string" &&
-    isActionParameterTypePrimitive(typeType)
-  ) {
-    return maybeAddList(typeType, pt);
-  }
   switch (typeType) {
+    case "decimal":
+      return extractDecimalActionParameterType({}, pt);
+    case "boolean":
+    case "date":
+    case "double":
+    case "integer":
+    case "long":
+    case "string":
+    case "timestamp":
+    case "attachment":
+    case "geoshape":
+    case "mediaReference":
+      return maybeAddList(typeType, pt);
     case "byte":
     case "short":
       return maybeAddList("integer", pt);
@@ -1028,17 +1107,11 @@ function extractActionParameterType(
     case "geotimeSeries":
       return maybeAddList("geotimeSeriesReference", pt);
     default:
+      typeType satisfies never;
       throw new Error("Unknown type");
   }
 }
 
-/**
- * A parameter derived from a decimal property that sets a precision or scale
- * carries the property's precision and scale, defaulted the same way as the
- * property itself. A decimal property that sets neither keeps an unbounded
- * decimal parameter: for an imported property the values may simply be missing
- * from the source metadata, so a default could contradict the real property.
- */
 function extractDecimalActionParameterType(
   type: { precision?: number; scale?: number },
   pt:
@@ -1046,12 +1119,9 @@ function extractDecimalActionParameterType(
     | ObjectPropertyType
     | ObjectPropertyTypeUserDefinition,
 ): ActionParameterType {
-  if (type.precision === undefined && type.scale === undefined) {
-    return maybeAddList("decimal", pt);
-  }
   const decimal = {
-    precision: type.precision ?? DEFAULT_DECIMAL_PRECISION,
-    scale: type.scale ?? DEFAULT_DECIMAL_SCALE,
+    precision: type.precision,
+    scale: type.scale,
   };
   return (pt.array ?? false)
     ? { type: "decimalList", decimalList: decimal }
@@ -1104,9 +1174,18 @@ function extractStructFieldParameterType(
       return { type: "timestamp", timestamp: {} };
     case "date":
       return { type: "date", date: {} };
-    default:
+    case "attachment":
+    case "mediaReference":
+    case "geotimeSeries":
+    case "marking":
+    case "vector":
       throw new Error(
         `Property type ${typeName} is not supported for struct action parameter fields`,
+      );
+    default:
+      typeName satisfies never;
+      throw new Error(
+        "Unknown property type for struct action parameter fields",
       );
   }
 }
@@ -1148,23 +1227,27 @@ export function convertValidationRule(
   });
 }
 
-function validateActionConfiguration(action: ActionType): void {
+function validateActionConfiguration(
+  action: ActionType,
+  collector: MakerValidationIssueCollector,
+): void {
   const seenParameterIds = new Set<ParameterId>();
-  const parameterMap: Record<string, ActionParameter> =
-    action.parameters?.reduce(
-      (acc, param) => {
-        acc[param.id] = param;
-        return acc;
-      },
-      {} as Record<string, ActionParameter>,
-    ) ?? {};
+  const parameterMap = new Map(
+    action.parameters?.map((param) => [param.id, param]),
+  );
   const orderedParameters =
-    action.parameterOrdering?.map((id) => parameterMap[id]) ??
-    action.parameters;
-  orderedParameters?.forEach((param) => {
+    action.parameterOrdering?.map((id) => parameterMap.get(id)) ??
+    action.parameters ??
+    [];
+  orderedParameters.forEach((param, index) => {
+    collector.assert(
+      param !== undefined,
+      `Action parameter ordering references unknown parameter ${action.parameterOrdering?.[index]}`,
+    );
     param.validation.conditionalOverrides?.forEach((override) => {
       validateParameterCondition(
         override.condition,
+        collector,
         param.id,
         seenParameterIds,
         action.parameters,
@@ -1172,6 +1255,7 @@ function validateActionConfiguration(action: ActionType): void {
     });
     validateParameterPrefill(
       param.id,
+      collector,
       seenParameterIds,
       action.parameters,
       param.defaultValue,
@@ -1182,6 +1266,7 @@ function validateActionConfiguration(action: ActionType): void {
     )) {
       validateStructFieldDefaultValue(
         param,
+        collector,
         fieldApiName,
         configuration.defaultValue,
         seenParameterIds,
@@ -1191,6 +1276,7 @@ function validateActionConfiguration(action: ActionType): void {
       for (const override of configuration.conditionalOverrides ?? []) {
         validateParameterCondition(
           override.condition,
+          collector,
           param.id,
           seenParameterIds,
           action.parameters,
@@ -1198,6 +1284,7 @@ function validateActionConfiguration(action: ActionType): void {
         if (override.type === "defaultValue") {
           validateStructFieldDefaultValue(
             param,
+            collector,
             fieldApiName,
             override.defaultValue,
             seenParameterIds,
@@ -1207,7 +1294,7 @@ function validateActionConfiguration(action: ActionType): void {
         }
       }
     }
-    invariant(
+    collector.check(
       structFieldDefaultSources.size <= 1,
       `Struct field defaults for parameter ${param.id} must reference the same source object parameter and property`,
     );
@@ -1217,6 +1304,7 @@ function validateActionConfiguration(action: ActionType): void {
 
 function validateStructFieldDefaultValue(
   parameter: ActionParameter,
+  collector: MakerValidationIssueCollector,
   fieldApiName: string,
   defaultValue: StructFieldDefaultValue | null | undefined,
   seenParameterIds: Set<ParameterId>,
@@ -1225,7 +1313,7 @@ function validateStructFieldDefaultValue(
 ): void {
   if (defaultValue == null) return;
   const context = `Default value for struct field ${parameter.id}.${fieldApiName}`;
-  invariant(
+  collector.assert(
     typeof parameter.type !== "string" &&
       (parameter.type.type === "struct" ||
         parameter.type.type === "structList"),
@@ -1236,7 +1324,7 @@ function validateStructFieldDefaultValue(
       ? parameter.type.struct.structFieldTypes
       : parameter.type.structList.structFieldTypes;
   const targetField = targetFields[fieldApiName];
-  invariant(
+  collector.assert(
     targetField != null,
     `${context} references an unknown target field`,
   );
@@ -1247,36 +1335,41 @@ function validateStructFieldDefaultValue(
   const sourceParameter = parameters?.find(
     (p) => p.id === reference.parameterId,
   );
-  invariant(
+  collector.assert(
     sourceParameter != null,
     `${context} is referencing unknown parameter ${reference.parameterId}`,
   );
-  invariant(
+  const isEarlier = collector.check(
     seenParameterIds.has(reference.parameterId),
     `${context} must reference an earlier parameter: ${reference.parameterId}`,
   );
-  invariant(
+  collector.assert(
     typeof sourceParameter.type !== "string" &&
       sourceParameter.type.type === "objectReference",
     `${context} must reference a single object parameter`,
   );
-  const sourceObject = getObject(
-    sourceParameter.type.objectReference.objectTypeId,
-  ).object;
+  const objectApiName = sourceParameter.type.objectReference.objectTypeId;
+  const sourceObject =
+    ontologyDefinition.OBJECT_TYPE[objectApiName] ??
+    importedTypes.OBJECT_TYPE[objectApiName];
+  collector.assert(
+    sourceObject !== undefined,
+    `Object ${objectApiName} is not defined`,
+  );
   const sourceProperty = getProperty(sourceObject, reference.propertyTypeId);
-  invariant(
+  collector.assert(
     sourceProperty != null && isStruct(sourceProperty.type),
     `${context} references unknown or non-struct property ${reference.propertyTypeId}`,
   );
   const isList = defaultValue.type === "objectParameterStructListFieldValue";
-  invariant(
+  const matchingCardinality = collector.check(
     (sourceProperty.array === true) === isList &&
       (parameter.type.type === "structList") === isList,
     `${context} must match the source and target struct cardinality`,
   );
   const sourceField =
     sourceProperty.type.structDefinition[reference.structFieldApiName];
-  invariant(
+  collector.assert(
     sourceField != null,
     `${context} references unknown source field ${reference.structFieldApiName}`,
   );
@@ -1285,17 +1378,20 @@ function validateStructFieldDefaultValue(
       ? sourceField.fieldType
       : sourceField,
   );
-  invariant(
+  const matchingType = collector.check(
     sourceFieldType.type === targetField.type,
     `${context} has an incompatible source field type`,
   );
-  defaultSources.add(
-    JSON.stringify([reference.parameterId, reference.propertyTypeId]),
-  );
+  if (isEarlier && matchingCardinality && matchingType) {
+    defaultSources.add(
+      JSON.stringify([reference.parameterId, reference.propertyTypeId]),
+    );
+  }
 }
 
 function validateParameterCondition(
   condition: ConditionDefinition,
+  collector: MakerValidationIssueCollector,
   currentParameterId: ParameterId,
   seenParameterIds: Set<ParameterId>,
   parameters?: ActionParameter[],
@@ -1303,15 +1399,15 @@ function validateParameterCondition(
   switch (condition.type) {
     case "parameter":
       const overrideParamId = condition.parameterId;
-      invariant(
+      collector.assert(
         parameters?.some((p) => p.id === overrideParamId),
         `Parameter condition on ${currentParameterId} is referencing unknown parameter ${overrideParamId}`,
       );
-      invariant(
+      collector.assert(
         overrideParamId !== currentParameterId,
         `Parameter condition on ${currentParameterId} is referencing itself`,
       );
-      invariant(
+      collector.check(
         seenParameterIds.has(overrideParamId),
         `Parameter condition on ${currentParameterId} is referencing later parameter ${overrideParamId}`,
       );
@@ -1322,6 +1418,7 @@ function validateParameterCondition(
         condition.conditions.forEach((c) =>
           validateParameterCondition(
             c,
+            collector,
             currentParameterId,
             seenParameterIds,
             parameters,
@@ -1334,6 +1431,7 @@ function validateParameterCondition(
         condition.conditions.forEach((c) =>
           validateParameterCondition(
             c,
+            collector,
             currentParameterId,
             seenParameterIds,
             parameters,
@@ -1349,7 +1447,12 @@ function validateParameterCondition(
     case "redacted":
     case "true":
       break;
+    case "executionContext":
+      throw new Error(
+        `Unknown condition type on parameter ${currentParameterId}`,
+      );
     default:
+      condition satisfies never;
       throw new Error(
         `Unknown condition type on parameter ${currentParameterId}`,
       );
@@ -1358,6 +1461,7 @@ function validateParameterCondition(
 
 function validateParameterPrefill(
   currentParameterId: ParameterId,
+  collector: MakerValidationIssueCollector,
   seenParameterIds: Set<ParameterId>,
   parameters?: ActionParameter[],
   defaultValue?: OntologyIrParameterPrefill,
@@ -1365,13 +1469,13 @@ function validateParameterPrefill(
   if (!defaultValue) return;
   switch (defaultValue.type) {
     case "objectParameterPropertyValue":
-      invariant(
+      collector.assert(
         parameters?.some(
           (p) => p.id === defaultValue.objectParameterPropertyValue.parameterId,
         ),
         `Default value for parameter ${currentParameterId} is referencing unknown parameter ${defaultValue.objectParameterPropertyValue.parameterId}`,
       );
-      invariant(
+      collector.check(
         seenParameterIds.has(
           defaultValue.objectParameterPropertyValue.parameterId,
         ),
@@ -1379,7 +1483,7 @@ function validateParameterPrefill(
       );
       break;
     case "staticValue":
-      invariant(
+      collector.check(
         defaultValue.staticValue.type ===
           parameters?.find((p) => p.id === currentParameterId)?.type,
         `Default static value for parameter ${currentParameterId} does not match type`,
@@ -1392,7 +1496,13 @@ function validateParameterPrefill(
     case "objectSetRidPrefill":
     case "redacted":
       break;
+    case "staticObjectV2":
+    case "parameterTransformPrefill":
+      throw new Error(
+        `Unknown default value type for parameter ${currentParameterId}`,
+      );
     default:
+      defaultValue satisfies never;
       throw new Error(
         `Unknown default value type for parameter ${currentParameterId}`,
       );
@@ -1404,9 +1514,10 @@ export function validateActionParameters(
   properties: Array<string>,
   name: string,
 ): void {
+  const collector = createValidationIssueCollector();
   // validates that parameters either exist as object properties or have a type defined
   [...Object.keys(def.parameterConfiguration ?? {})].forEach((id) => {
-    invariant(
+    collector.check(
       properties.includes(id) ||
         properties.includes(addNamespaceIfNone(id)) ||
         def.parameterConfiguration?.[id].customParameterType !== undefined ||
@@ -1418,13 +1529,16 @@ export function validateActionParameters(
     ...Object.keys(def.nonParameterMappings ?? {}),
     ...(def.excludedProperties ?? []),
   ].forEach((id) => {
-    invariant(
+    collector.check(
       properties.includes(id) ||
         properties.includes(addNamespaceIfNone(id)) ||
         properties.includes(withoutNamespace(id)),
       `Property ${id} does not exist as a property on ${name}`,
     );
   });
+  // Parameter construction assumes each configured ID has a property or explicit
+  // type. Reject invalid references before convenience actions perform those lookups.
+  collector.throwIfAnyIssues();
 }
 
 // Parameters with configurations will be ordered first in the order they were defined
@@ -1453,6 +1567,8 @@ export function validateParameterOrdering(
   parameterSet: Set<string>,
   actionApiName: string,
 ): void {
+  const collector: MakerValidationIssueCollector =
+    createValidationIssueCollector();
   const orderingSet = new Set(parameterOrdering);
   const missingParameters = [...parameterSet].filter(
     (param) => !orderingSet.has(param),
@@ -1460,7 +1576,9 @@ export function validateParameterOrdering(
   const extraneousParameters = parameterOrdering.filter(
     (param) => !parameterSet.has(param),
   );
-  invariant(
+  // Convenience actions validate ordering before defineAction, so this standalone
+  // prerequisite check throws here rather than sharing the later action pass.
+  collector.assert(
     extraneousParameters.length === 0 && missingParameters.length === 0,
     `Action parameter ordering for ${actionApiName} does not match expected parameters. Extraneous parameters in ordering: {${extraneousParameters}}, Missing parameters in ordering: {${missingParameters}}`,
   );
@@ -1543,7 +1661,7 @@ export function createInterfacePropertyLogicRuleValue(
     return {
       type: "structLogicRuleValue",
       structLogicRuleValue: Object.fromEntries(
-        Object.entries(type.structDefinition).map(([apiName, fieldValue]) => {
+        Object.keys(type.structDefinition).map((apiName) => {
           return [
             apiName,
             array

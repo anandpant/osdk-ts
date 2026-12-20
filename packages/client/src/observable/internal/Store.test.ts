@@ -27,6 +27,7 @@ import {
 import type { SetupServer } from "@osdk/shared.test";
 import {
   FauxFoundry,
+  msw,
   ontologies,
   startNodeApiServer,
   stubData,
@@ -62,6 +63,7 @@ import type {
 import type { Observer } from "../ObservableClient/common.js";
 import { runOptimisticJob } from "./actions/OptimisticJob.js";
 import type { CacheKeys } from "./CacheKeys.js";
+import { createChangedObjects } from "./Changes.js";
 import type { KnownCacheKey } from "./KnownCacheKey.js";
 import type { ObjectCacheKey } from "./object/ObjectCacheKey.js";
 import { ObservableClientImpl } from "./ObservableClientImpl.js";
@@ -84,6 +86,7 @@ import {
   updateList,
   updateObject,
   waitForCall,
+  waitForPayload,
 } from "./testUtils.js";
 import { invalidateList } from "./testUtils/invalidateList.js";
 import { expectStandardObserveLink } from "./testUtils/observeLink/expectStandardObserveLink.js";
@@ -275,15 +278,14 @@ describe(Store, () => {
           "lead",
         );
 
-      const targetType = "Employee";
       const currentLinks: Osdk.Instance<any>[] = [objectLikeJohnDoe];
       const expectedLinks: Osdk.Instance<any>[] = [];
 
       testStage("Observing Employee 1's peeps");
 
       // Invalidate the employee cache
-      const invalidateEmployeePromise = cache.invalidateObjectType(
-        targetType,
+      const invalidateEmployeePromise = cache.invalidateObjectOrInterfaceType(
+        Employee,
         undefined,
       );
 
@@ -369,7 +371,7 @@ describe(Store, () => {
       //  - any object list query for Employee to be invalidated
       //  - any link queries where the source is an Employee to be invalidated
       //  - any link queries where the target is an Employee to be invalidated
-      const invalidateEmployeePromise = cache.invalidateObjectType(
+      const invalidateEmployeePromise = cache.invalidateObjectOrInterfaceType(
         Employee,
         undefined,
       );
@@ -493,8 +495,8 @@ describe(Store, () => {
         status: "loaded",
       });
 
-      const invalidatePromise = cache.invalidateObjectType(
-        "Employee",
+      const invalidatePromise = cache.invalidateObjectOrInterfaceType(
+        Employee,
         undefined,
       );
 
@@ -791,7 +793,7 @@ describe(Store, () => {
       testStage("Interface link query construction verified");
     });
 
-    it("invalidateObjectType correctly invalidates interface link queries when object implements source interface", async () => {
+    it("invalidateObjectOrInterfaceType correctly invalidates interface link queries when object implements source interface", async () => {
       const { payload: emp1Payload } = await expectStandardObserveObject({
         cache,
         type: Employee,
@@ -819,7 +821,7 @@ describe(Store, () => {
       await waitForCall(linkSubFn);
       linkSubFn.next.mockClear();
 
-      await cache.invalidateObjectType(Employee, undefined);
+      await cache.invalidateObjectOrInterfaceType(Employee, undefined);
 
       await waitForCall(linkSubFn);
       expect(linkSubFn.next).toHaveBeenCalled();
@@ -829,10 +831,51 @@ describe(Store, () => {
         "Interface link invalidation via implementing object type verified",
       );
     });
+
+    it("invalidateObjectOrInterfaceType refreshes interface link queries when the source interface is invalidated", async () => {
+      const { payload: emp1Payload } = await expectStandardObserveObject({
+        cache,
+        type: Employee,
+        primaryKey: 1,
+      });
+      const emp1 = emp1Payload?.object;
+      invariant(emp1);
+
+      const fooInterfaceInstance = emp1.$as(FooInterface);
+      const linkSubFn = mockLinkSubCallback();
+
+      const subscription = cache.links.observe(
+        {
+          linkName: "toBar",
+          srcType: {
+            type: "interface",
+            apiName: fooInterfaceInstance.$apiName,
+          },
+          sourceUnderlyingObjectType: fooInterfaceInstance.$objectType,
+          pk: fooInterfaceInstance.$primaryKey,
+        },
+        linkSubFn,
+      );
+
+      await waitForCall(linkSubFn);
+
+      const changes = createChangedObjects();
+      await cache.invalidateObjectOrInterfaceType(FooInterface, changes);
+
+      expect(
+        [...changes.modified].some(
+          (cacheKey) => cacheKey.type === "specificLink",
+        ),
+      ).toBe(true);
+
+      subscription.unsubscribe();
+    });
   });
 
   describe("with mock server", () => {
     let client: Client;
+    let apiServer: SetupServer;
+    let loadObjectRequests = 0;
     let cache: Store;
     let cacheKeys: CacheKeys<KnownCacheKey>;
 
@@ -845,7 +888,7 @@ describe(Store, () => {
         createClient,
         { logger },
       );
-      ({ client } = testSetup);
+      ({ client, apiServer } = testSetup);
 
       setupOntology(testSetup.fauxFoundry);
       setupSomeEmployees(testSetup.fauxFoundry);
@@ -862,6 +905,11 @@ describe(Store, () => {
         }),
         ...employeesAsServerReturns.slice(2),
       ];
+      apiServer.events.on("request:start", ({ request }) => {
+        if (new URL(request.url).pathname.endsWith("/objectSets/loadObjects")) {
+          loadObjectRequests++;
+        }
+      });
 
       return () => {
         testSetup.apiServer.close();
@@ -869,6 +917,8 @@ describe(Store, () => {
     });
 
     beforeEach(() => {
+      apiServer.resetHandlers();
+      loadObjectRequests = 0;
       cache = new Store(client);
       cacheKeys = cache.cacheKeys;
 
@@ -1358,14 +1408,7 @@ describe(Store, () => {
       });
     });
 
-    describe(".invalidateObjectType", () => {
-      beforeEach(() => {
-        vi.useFakeTimers({});
-      });
-      afterEach(() => {
-        vi.useRealTimers();
-      });
-
+    describe(".invalidateObjectOrInterfaceType", () => {
       it("triggers an update", async () => {
         const emp = employeesAsServerReturns[0];
         const staleEmp = emp.$clone({ fullName: "stale" });
@@ -1406,7 +1449,7 @@ describe(Store, () => {
 
         testStage("invalidate");
 
-        const pInvalidateComplete = cache.invalidateObjectType(
+        const pInvalidateComplete = cache.invalidateObjectOrInterfaceType(
           Employee,
           undefined,
         );
@@ -1443,6 +1486,79 @@ describe(Store, () => {
         // we don't need this value to control the test but we want to make sure we don't have
         // any unhandled exceptions upon test completion
         await pInvalidateComplete;
+      });
+      describe("correctly updates individually cached objects when part of a cached list as well", () => {
+        it("does not refetch objects returned unchanged by the list", async () => {
+          updateList(
+            cache,
+            { type: Employee, where: {}, orderBy: {} },
+            employeesAsServerReturns,
+          );
+
+          await cache.invalidateObjectOrInterfaceType(Employee, undefined);
+
+          expect(loadObjectRequests).toBe(1);
+        });
+
+        it("refreshes cached objects that are not members of a refreshing list", async () => {
+          const [member, outside] = employeesAsServerReturns;
+          updateList(
+            cache,
+            {
+              type: Employee,
+              where: { employeeId: member.$primaryKey },
+              orderBy: {},
+            },
+            [member],
+          );
+          updateObject(cache, outside.$clone({ fullName: "stale" }));
+
+          await cache.invalidateObjectOrInterfaceType(Employee, undefined);
+
+          expect(getObject(cache, "Employee", outside.$primaryKey)).toEqual(
+            outside,
+          );
+          expect(loadObjectRequests).toBe(2);
+        });
+
+        it("refreshes an object that no longer matches the list filter", async () => {
+          const emp = employeesAsServerReturns[0];
+          const staleEmp = emp.$clone({ fullName: "stale" });
+          updateList(
+            cache,
+            {
+              type: Employee,
+              where: { fullName: "stale" },
+              orderBy: {},
+            },
+            [staleEmp],
+          );
+
+          await cache.invalidateObjectOrInterfaceType(Employee, undefined);
+
+          expect(getObject(cache, "Employee", emp.$primaryKey)).toEqual(emp);
+          expect(loadObjectRequests).toBe(2);
+        });
+
+        it("refreshes cached objects even when the list request fails", async () => {
+          const emp = employeesAsServerReturns[0];
+          const staleEmp = emp.$clone({ fullName: "stale" });
+          updateList(cache, { type: Employee, where: {}, orderBy: {} }, [
+            staleEmp,
+          ]);
+          apiServer.use(
+            msw.http.post(
+              "*/objectSets/loadObjects",
+              () => msw.HttpResponse.error(),
+              { once: true },
+            ),
+          );
+
+          await cache.invalidateObjectOrInterfaceType(Employee, undefined);
+
+          expect(getObject(cache, "Employee", emp.$primaryKey)).toEqual(emp);
+          expect(loadObjectRequests).toBe(2);
+        });
       });
     });
 
@@ -2143,7 +2259,7 @@ describe(Store, () => {
       store = new Store(client);
     });
 
-    it("properly fires error handler for a list", async () => {
+    it("reports a failed list fetch without ending the subscription", async () => {
       const sub = mockListSubCallback();
 
       // ignores unhandled rejection, like one we will get from fire-and-forget metadata call
@@ -2163,9 +2279,13 @@ describe(Store, () => {
       expect(sub.next).toHaveBeenCalledOnce();
       expectSingleListCallAndClear(sub, undefined, { status: "loading" });
 
-      await waitForCall(sub.error);
-      expect(sub.error).toHaveBeenCalledOnce();
-      expect(sub.next).not.toHaveBeenCalled();
+      const failed = await waitForPayload(
+        sub,
+        (payload) => payload?.status === "error",
+      );
+      expect(failed?.resolvedList).toEqual([]);
+      expect(failed?.error).toBeInstanceOf(Error);
+      expect(sub.error).not.toHaveBeenCalled();
     });
 
     describe("batching", () => {
@@ -2792,7 +2912,7 @@ describe(Store, () => {
 
         sub.next.mockClear();
 
-        await store.invalidateObjectType(Employee, undefined);
+        await store.invalidateObjectOrInterfaceType(Employee, undefined);
 
         await vi.waitFor(
           () => {
@@ -2893,7 +3013,7 @@ describe(Store, () => {
 
         const callCountBefore = sub.next.mock.calls.length;
 
-        await store.invalidateObjectType(Office, undefined);
+        await store.invalidateObjectOrInterfaceType(Office, undefined);
 
         expect(sub.next.mock.calls.length).toBe(callCountBefore);
       });
@@ -2957,7 +3077,7 @@ describe(Store, () => {
 
         sub.next.mockClear();
 
-        await store.invalidateObjectType(Employee, undefined);
+        await store.invalidateObjectOrInterfaceType(Employee, undefined);
 
         await vi.waitFor(
           () => {
@@ -3026,7 +3146,7 @@ describe(Store, () => {
 
         sub.next.mockClear();
 
-        await store.invalidateObjectType(Employee, undefined);
+        await store.invalidateObjectOrInterfaceType(Employee, undefined);
 
         await vi.waitFor(
           () => {

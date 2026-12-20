@@ -245,19 +245,12 @@ export class SpecificLinkQuery extends BaseListQuery<
       throw new Error("Aborted");
     }
 
-    const queryParams: {
-      $pageSize: number;
-      $nextPageToken: string | undefined;
-      $includeRid: true;
-      $orderBy?: Record<string, "asc" | "desc" | undefined>;
-      $where?: Record<string, unknown>;
-      $select?: readonly string[];
-      $includeAllBaseObjectProperties?: true;
-    } = {
-      $pageSize: this.getEffectiveFetchPageSize(),
-      $nextPageToken: this.nextPageToken,
-      $includeRid: true,
-    };
+    const queryParams: NonNullable<Parameters<typeof linkQuery.fetchPage>[0]> =
+      {
+        $pageSize: this.getEffectiveFetchPageSize(),
+        $nextPageToken: this.nextPageToken,
+        $includeRid: true,
+      };
 
     if (this.#select && this.#select.length > 0) {
       queryParams.$select = this.#select;
@@ -267,8 +260,8 @@ export class SpecificLinkQuery extends BaseListQuery<
       queryParams.$orderBy = this.#orderBy;
     }
 
-    if (this.#whereClause && Object.keys(this.#whereClause).length > 0) {
-      queryParams.$where = this.#whereClause;
+    if (Object.keys(this.#whereClause).length > 0) {
+      linkQuery = linkQuery.where(this.#whereClause);
     }
 
     // Only forward $includeAllBaseObjectProperties when the link target is an
@@ -343,10 +336,12 @@ export class SpecificLinkQuery extends BaseListQuery<
     return Promise.resolve();
   };
 
-  invalidateObjectType = (
-    objectType: string,
+  invalidateObjectOrInterfaceType = (
+    objectOrInterfaceDef: ObjectOrInterfaceDefinition,
     changes: Changes | undefined,
   ): Promise<void> => {
+    const apiName = objectOrInterfaceDef.apiName;
+    const isObjectType = objectOrInterfaceDef.type === "object";
     // We need to invalidate links in multiple cases:
     // 1. When the source object type matches the apiName (direct invalidation)
     // 2. When the source is an interface and the invalidated type implements it
@@ -354,8 +349,8 @@ export class SpecificLinkQuery extends BaseListQuery<
     // 4. When the target is an interface and the invalidated type implements it
 
     if (
-      this.#sourceTypeKind === "object" &&
-      this.#sourceApiName === objectType
+      this.#sourceTypeKind === objectOrInterfaceDef.type &&
+      this.#sourceApiName === apiName
     ) {
       changes?.modified.add(this.cacheKey);
       return this.revalidate(true);
@@ -366,9 +361,9 @@ export class SpecificLinkQuery extends BaseListQuery<
         const ontologyProvider =
           this.store.client[additionalContext].ontologyProvider;
 
-        if (this.#sourceTypeKind === "interface") {
+        if (isObjectType && this.#sourceTypeKind === "interface") {
           const objectMetadata =
-            await ontologyProvider.getObjectDefinition(objectType);
+            await ontologyProvider.getObjectDefinition(apiName);
           if (this.#sourceApiName in objectMetadata.interfaceMap) {
             changes?.modified.add(this.cacheKey);
             return void (await this.revalidate(true));
@@ -394,16 +389,18 @@ export class SpecificLinkQuery extends BaseListQuery<
 
         if (!targetTypeApiName) return;
 
-        if (targetTypeApiName === objectType) {
+        if (targetTypeApiName === apiName) {
           changes?.modified.add(this.cacheKey);
           return void (await this.revalidate(true));
         }
 
-        // If the target is an interface, revalidate when objectType implements
+        if (!isObjectType) return;
+
+        // If the target is an interface, revalidate when apiName implements
         // it. For object-typed targets, interfaceMap[objectTypeName] is always
         // false, so this is a safe no-op.
         const objectMetadata =
-          await ontologyProvider.getObjectDefinition(objectType);
+          await ontologyProvider.getObjectDefinition(apiName);
         if (targetTypeApiName in objectMetadata.interfaceMap) {
           changes?.modified.add(this.cacheKey);
           return void (await this.revalidate(true));

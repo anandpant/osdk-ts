@@ -249,6 +249,7 @@ const referencedOntology = {
   ontology: {
     apiName: "dep",
     rid: "ri.ontology.main.ontology.dep",
+    defaultBranchOntologyVersion: "00000000-0000-0000-0000-000000000000",
     displayName: "",
     description: "",
   },
@@ -1059,7 +1060,7 @@ describe("generator", () => {
           }
 
           export interface SessionState extends $AgentSessionState {
-            arguments: { city: string };
+            arguments: { city: $AgentResult.PrimitiveType<'string'> };
             agentState: { data: Record<string, never> };
             contextItems: Record<string, ContextItem>;
           }
@@ -1073,12 +1074,24 @@ describe("generator", () => {
           export type Events = Record<never, never>;
 
           export interface CreateSessionArguments {
-            readonly city: string;
+            readonly city: $AgentParam.PrimitiveType<'string'>;
           }
         }
 
         /** @beta */
         export interface weatherAgent extends $AgentDefinition<weatherAgent.Signatures>, $VersionBound<$ExpectedClientVersion> {
+          __DefinitionMetadata?: {
+            apiName: 'weatherAgent';
+            createdBy: 'user';
+            createdTime: '2026-01-01T00:00:00Z';
+            type: 'agent';
+            version: '1.2.3';
+            arguments: { city: { nullable: false; optional: false; type: 'string' } };
+            events: {};
+            agentState: { nullable: false; struct: {}; type: 'struct' };
+            contextItems: {};
+            signatures: weatherAgent.Signatures;
+          };
           type: 'agent';
           apiName: 'weatherAgent';
           version: '1.2.3';
@@ -1827,7 +1840,7 @@ describe("generator", () => {
           }
 
           export interface SessionState extends $AgentSessionState {
-            arguments: { city: string };
+            arguments: { city: $AgentResult.PrimitiveType<'string'> };
             agentState: { data: Record<string, never> };
             contextItems: Record<string, ContextItem>;
           }
@@ -1841,12 +1854,24 @@ describe("generator", () => {
           export type Events = Record<never, never>;
 
           export interface CreateSessionArguments {
-            readonly city: string;
+            readonly city: $AgentParam.PrimitiveType<'string'>;
           }
         }
 
         /** @beta */
         export interface weatherAgent extends $AgentDefinition<weatherAgent.Signatures>, $VersionBound<$ExpectedClientVersion> {
+          __DefinitionMetadata?: {
+            apiName: 'foo.bar.weatherAgent';
+            createdBy: 'user';
+            createdTime: '2026-01-01T00:00:00Z';
+            type: 'agent';
+            version: '1.2.3';
+            arguments: { city: { nullable: false; optional: false; type: 'string' } };
+            events: {};
+            agentState: { nullable: false; struct: {}; type: 'struct' };
+            contextItems: {};
+            signatures: weatherAgent.Signatures;
+          };
           type: 'agent';
           apiName: 'foo.bar.weatherAgent';
           version: '1.2.3';
@@ -2432,19 +2457,23 @@ describe("generator", () => {
       expect(json).toContain("\n    \"ontology\": {");
     });
 
-    it("declares the shim as a default export for esm and export = for cjs", async () => {
+    it("declares unknown metadata without imports for esm and cjs", async () => {
       const files = await generate(true);
 
       expect(
         files[`${BASE_PATH}/experimental/ontology-metadata.d.mts`],
-      ).toContain("export default ontologyFullMetadata;");
+      ).toBe(
+        "declare const ontologyFullMetadata: unknown;\n\nexport default ontologyFullMetadata;\n",
+      );
 
       // .d.ts is the fallback for resolvers that ignore the mts/cts split, so
       // it has to keep the `export =` form.
       for (const ext of ["d.cts", "d.ts"]) {
         expect(
           files[`${BASE_PATH}/experimental/ontology-metadata.${ext}`],
-        ).toContain("export = ontologyFullMetadata;");
+        ).toBe(
+          "declare const ontologyFullMetadata: unknown;\n\nexport = ontologyFullMetadata;\n",
+        );
       }
     });
   });
@@ -2759,6 +2788,42 @@ describe("generator", () => {
           };
           "
         `);
+    });
+  });
+
+  describe("agents with versions", () => {
+    it("can generate agents with requested and resolved versions", async () => {
+      const agent = TodoWireOntology.agents!.weatherAgent;
+      const ontology: WireOntologyDefinition = {
+        ...TodoWireOntology,
+        agents: {
+          weatherAgent: agent,
+          otherAgent: { ...agent, apiName: "otherAgent", version: "2.3.4" },
+        },
+      };
+
+      await generateClientSdkVersionTwoPointZero(
+        ontology,
+        "typescript-sdk/0.0.0 osdk-cli/0.0.0",
+        helper.minimalFiles,
+        BASE_PATH,
+        "module",
+        new Map(),
+        new Map(),
+        new Map(),
+        false,
+        [],
+        false,
+        new Map(),
+        new Map([["weatherAgent", "1.x"]]),
+      );
+      const files = helper.getFiles();
+      const agents = {
+        weatherAgent: files[`${BASE_PATH}/ontology/agents/weatherAgent.ts`],
+        otherAgent: files[`${BASE_PATH}/ontology/agents/otherAgent.ts`],
+      };
+
+      expect(agents).toMatchSnapshot();
     });
   });
 

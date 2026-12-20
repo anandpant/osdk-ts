@@ -15,7 +15,6 @@
  */
 
 import type { InterfaceTypeStatus } from "@osdk/client.unstable";
-import invariant from "tiny-invariant";
 
 import {
   API_NAME_PATTERN,
@@ -23,6 +22,10 @@ import {
   isValidNamespacedApiName,
   NAMESPACED_API_NAME_PATTERN,
 } from "../util/ApiNameValidator.js";
+import {
+  createValidationIssueCollector,
+  type MakerValidationIssueCollector,
+} from "../validation.js";
 import { cloneDefinition } from "./cloneDefinition.js";
 import type { BlueprintIcon } from "./common/BlueprintIcons.js";
 import type { EntityPermission } from "./common/EntityPermission.js";
@@ -44,7 +47,8 @@ import { mapSimplifiedStatusToInterfaceTypeStatus } from "./interface/mapSimplif
 import { validateInterfaceSchemaMigrations } from "./interface/validateInterfaceSchemaMigrations.js";
 import { validateSchemaMigrationsFamilyOptIn } from "./interface/validateSchemaMigrationsFamilyOptIn.js";
 import { combineApiNamespaceIfMissing } from "./namespace/combineApiNamespaceIfMissing.js";
-import { isExotic, isPropertyTypeType } from "./properties/PropertyTypeType.js";
+import { applyDecimalDefaults } from "./properties/applyDecimalDefaults.js";
+import { isPropertyTypeType } from "./properties/PropertyTypeType.js";
 import { type SharedPropertyType } from "./properties/SharedPropertyType.js";
 import {
   validateDisplayMetadataLengths,
@@ -81,13 +85,14 @@ export function defineInterface(
 ): InterfaceType {
   const interfaceDef = cloneDefinition(interfaceDefInput);
   const apiName = namespace + interfaceDef.apiName;
-  invariant(
+  const collector = createValidationIssueCollector();
+  collector.check(
     ontologyDefinition[OntologyEntityTypeEnum.INTERFACE_TYPE][apiName] ===
       undefined,
     `Interface ${apiName} already exists`,
   );
 
-  invariant(
+  collector.check(
     isValidNamespacedApiName(interfaceDef.apiName),
     `Invalid API name ${interfaceDef.apiName}. API names must match the regex ${NAMESPACED_API_NAME_PATTERN}.`,
   );
@@ -129,6 +134,7 @@ export function defineInterface(
             namespace,
             propName,
             type.sharedPropertyType,
+            collector,
           ),
         },
       ];
@@ -138,10 +144,10 @@ export function defineInterface(
   const propertiesV3 = Object.fromEntries(
     Object.entries(interfaceDef.properties ?? {}).map<
       [string, InterfacePropertyType]
-    >(([apiName, prop]) => {
-      invariant(
-        isValidApiName(apiName),
-        `Invalid API name ${apiName} for property on interface ${interfaceDef.apiName}. API names must match the regex ${API_NAME_PATTERN}.`,
+    >(([propertyApiName, prop]) => {
+      collector.check(
+        isValidApiName(propertyApiName),
+        `Invalid API name ${propertyApiName} for property on interface ${interfaceDef.apiName}. API names must match the regex ${API_NAME_PATTERN}.`,
       );
       const required =
         typeof prop === "object" && isInterfaceSharedPropertyType(prop)
@@ -157,7 +163,7 @@ export function defineInterface(
       ) {
         // SPT
         return [
-          apiName,
+          propertyApiName,
           {
             required,
             sharedPropertyType: propertyBase,
@@ -165,7 +171,13 @@ export function defineInterface(
         ];
       } else {
         // IDP
-        return [apiName, propertyBase];
+        return [
+          propertyApiName,
+          {
+            ...propertyBase,
+            type: applyDecimalDefaults(propertyBase.type),
+          },
+        ];
       }
     }),
   );
@@ -180,7 +192,7 @@ export function defineInterface(
     interfaceDef.status ?? { type: "active" },
   );
 
-  invariant(
+  collector.check(
     status.type !== "deprecated" ||
       (status.deprecated.message && status.deprecated.deadline),
     `Deprecated status must include message and deadline properties.`,
@@ -222,7 +234,11 @@ export function defineInterface(
   };
 
   const context = `Interface "${apiName}"`;
-  validateDisplayMetadataLengths(fullInterface.displayMetadata, context);
+  validateDisplayMetadataLengths(
+    fullInterface.displayMetadata,
+    context,
+    collector,
+  );
   for (const [propertyApiName, property] of Object.entries(propertiesV3)) {
     if (isInterfaceSharedPropertyType(property)) {
       continue;
@@ -231,9 +247,12 @@ export function defineInterface(
     validateDisplayMetadataLengths(
       { ...property, displayName: property.displayName ?? propertyApiName },
       propertyContext,
+      collector,
     );
-    validateStructFieldMetadata(property.type, propertyContext);
+    validateStructFieldMetadata(property.type, propertyContext, collector);
   }
+  // Run the separate migration validators only after local validation succeeds.
+  collector.throwIfAnyIssues();
 
   if (interfaceDef.schemaMigrations !== undefined) {
     validateInterfaceSchemaMigrations(
@@ -258,19 +277,21 @@ export function defineInterface(
 }
 
 function verifyBasePropertyDefinition(
-  namespace: string,
+  namespacePrefix: string,
   apiName: string,
   type: SharedPropertyType,
+  collector: MakerValidationIssueCollector,
 ): SharedPropertyType {
   const unNamespacedTypeApiName = withoutNamespace(type.apiName);
-  invariant(
-    isPropertyTypeType(type.type) || isExotic(type.type),
+  collector.check(
+    isPropertyTypeType(type.type),
     `Invalid data type ${JSON.stringify(
       type,
     )} for property ${apiName} on InterfaceType ${apiName}`,
   );
-  invariant(
-    namespace + apiName === type.apiName || apiName === unNamespacedTypeApiName,
+  collector.check(
+    namespacePrefix + apiName === type.apiName ||
+      apiName === unNamespacedTypeApiName,
     `property key and it's apiName must be identical. ${JSON.stringify({
       key: apiName,
       apiName: type.apiName,

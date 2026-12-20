@@ -1,5 +1,132 @@
 # @osdk/widget.api
 
+## 3.107.0
+
+### Patch Changes
+
+- Updated dependencies [2f7a717]
+  - @osdk/api@2.107.0
+
+## 3.106.0
+
+### Patch Changes
+
+- @osdk/api@2.106.0
+
+## 3.105.0
+
+### Patch Changes
+
+- @osdk/api@2.105.0
+
+## 3.104.0
+
+### Patch Changes
+
+- @osdk/api@2.104.0
+
+## 3.103.0
+
+### Patch Changes
+
+- @osdk/api@2.103.0
+
+## 3.102.0
+
+### Patch Changes
+
+- Updated dependencies [3763d5e]
+- Updated dependencies [714a219]
+  - @osdk/api@2.102.0
+
+## 3.101.0
+
+### Patch Changes
+
+- @osdk/api@2.101.0
+
+## 3.100.0
+
+### Patch Changes
+
+- Updated dependencies [4ef3d69]
+  - @osdk/api@2.100.0
+
+## 3.99.0
+
+### Patch Changes
+
+- @osdk/api@2.99.0
+
+## 3.98.0
+
+### Patch Changes
+
+- Updated dependencies [8e86eae]
+  - @osdk/api@2.98.0
+
+## 3.97.0
+
+### Patch Changes
+
+- @osdk/api@2.97.0
+
+## 3.96.0
+
+### Patch Changes
+
+- @osdk/api@2.96.0
+
+## 3.95.0
+
+### Patch Changes
+
+- Updated dependencies [a5bdff2]
+  - @osdk/api@2.95.0
+
+## 3.94.0
+
+### Patch Changes
+
+- @osdk/api@2.94.0
+
+## 3.93.0
+
+### Patch Changes
+
+- @osdk/api@2.93.0
+
+## 3.92.0
+
+### Patch Changes
+
+- Updated dependencies [749af7f]
+  - @osdk/api@2.92.0
+
+## 3.91.0
+
+### Minor Changes
+
+- ee09000: Read the widget set resources.json from the Vite public directory (public/resources.json by default) instead of the project root.
+- 3371bee: Add datasets to the widget set input spec
+
+### Patch Changes
+
+- @osdk/api@2.91.0
+
+## 3.90.0
+
+### Patch Changes
+
+- Updated dependencies [b8cfd7c]
+  - @osdk/api@2.90.0
+
+## 3.89.0
+
+### Patch Changes
+
+- @osdk/api@2.89.0
+
 ## 3.88.0
 
 ### Patch Changes

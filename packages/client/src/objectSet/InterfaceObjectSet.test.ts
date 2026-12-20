@@ -21,6 +21,7 @@ import {
   ComplexImplementationObject,
   Employee,
   FooInterface,
+  StructImplementationInterface,
 } from "@osdk/client.test.ontology";
 import type { SetupServer } from "@osdk/shared.test";
 import {
@@ -112,28 +113,35 @@ describe("ObjectSet", () => {
   describe("ComplexImplementationInterface (one prop per impl kind)", () => {
     const baseUrl = "https://stack.palantir.com/";
 
-    const complexImplPropertiesV2 =
+    const complexImplementations = Object.entries(
       stubData.complexImplementationObjectTypeWithLinkTypes
-        .implementsInterfaces2!.ComplexImplementationInterface.propertiesV2!;
+        .implementsInterfaces2!,
+    );
 
     const wireMappings = {
-      interfaceToObjectTypeMappings: {
-        ComplexImplementationInterface: {
-          ComplexImplementationObject: Object.fromEntries(
-            Object.entries(complexImplPropertiesV2)
-              .filter(([, impl]) => impl.type === "localPropertyImplementation")
-              .map(([k, impl]) => [
-                k,
-                (impl as { propertyApiName: string }).propertyApiName,
-              ]),
-          ),
-        },
-      },
-      interfaceToObjectTypeMappingsV2: {
-        ComplexImplementationInterface: {
-          ComplexImplementationObject: complexImplPropertiesV2,
-        },
-      },
+      interfaceToObjectTypeMappings: Object.fromEntries(
+        complexImplementations.map(([interfaceApiName, { propertiesV2 }]) => [
+          interfaceApiName,
+          {
+            ComplexImplementationObject: Object.fromEntries(
+              Object.entries(propertiesV2!)
+                .filter(
+                  ([, impl]) => impl.type === "localPropertyImplementation",
+                )
+                .map(([k, impl]) => [
+                  k,
+                  (impl as { propertyApiName: string }).propertyApiName,
+                ]),
+            ),
+          },
+        ]),
+      ),
+      interfaceToObjectTypeMappingsV2: Object.fromEntries(
+        complexImplementations.map(([interfaceApiName, { propertiesV2 }]) => [
+          interfaceApiName,
+          { ComplexImplementationObject: propertiesV2 },
+        ]),
+      ),
     };
 
     it("derives interface property values from non-local implementations and rejects $as back to the OT", async () => {
@@ -184,8 +192,216 @@ describe("ObjectSet", () => {
 
         // @ts-expect-error
         expect(() => ifaceObj.$as(ComplexImplementationObject)).toThrowError(
-          /has a non-local implementation/u,
+          "properties 'nestedStruct', 'multiStruct', 'multiStructArray', 'arrayValue' were not fully loaded",
         );
+      })();
+    });
+
+    it("loads security metadata for interface property implementations", async () => {
+      await apiServer.boundary(async () => {
+        apiServer.use(
+          MockOntologiesV2.OntologyObjectSets.loadMultipleObjectTypes(
+            baseUrl,
+            async ({ request }) => {
+              expect(await request.json()).toMatchObject({
+                loadPropertySecurities: true,
+              });
+              return {
+                data: [
+                  {
+                    $primaryKey: { value: "k1", propertySecurityIndex: 0 },
+                    $apiName: "ComplexImplementationObject",
+                    localValue: { value: "hello", propertySecurityIndex: 0 },
+                    nestedStruct: {
+                      value: { label: "nested-label", count: 7 },
+                      propertySecurityIndex: 0,
+                    },
+                    multiStruct: {
+                      value: { alpha: "a-val", beta: 42 },
+                      propertySecurityIndex: 0,
+                    },
+                    multiStructArray: [
+                      {
+                        value: { alpha: "first", beta: 1 },
+                        propertySecurityIndex: 0,
+                      },
+                      {
+                        value: { alpha: "second", beta: 2 },
+                        propertySecurityIndex: 1,
+                      },
+                    ],
+                    arrayValue: { value: 6, propertySecurityIndex: 1 },
+                  },
+                ],
+                ...wireMappings,
+                totalCount: "1",
+                propertySecurities: [
+                  {
+                    disjunction: [
+                      {
+                        type: "propertyMarkingSummary",
+                        conjunctive: ["marking"],
+                      },
+                    ],
+                  },
+                  { disjunction: [{ type: "unsupportedPolicy" }] },
+                ],
+              };
+            },
+          ),
+        );
+
+        const result = await client(ComplexImplementationInterface).fetchPage({
+          $loadPropertySecurityMetadata: true,
+        });
+        const object = result.data[0];
+        expect(object).toMatchObject({
+          iLocal: "hello",
+          iStructField: "nested-label",
+          iStruct: { theAlpha: "a-val", theBeta: 42 },
+          iStructArray: [
+            { theAlpha: "first", theBeta: 1 },
+            { theAlpha: "second", theBeta: 2 },
+          ],
+          iReduced: 6,
+        });
+        const markings = [
+          { type: "propertyMarkings", conjunctive: ["marking"] },
+        ];
+        const unsupported = [{ type: "unsupportedPolicy" }];
+        expect(object.$propertySecurities).toEqual({
+          $primaryKey: markings,
+          iLocal: markings,
+          iStructField: markings,
+          iStruct: markings,
+          iStructArray: [markings, unsupported],
+          iReduced: unsupported,
+        });
+      })();
+    });
+
+    it("allows $as back to the OT after $select only when no selected property has a non-local implementation", async () => {
+      await apiServer.boundary(async () => {
+        apiServer.use(
+          MockOntologiesV2.OntologyObjectSets.loadMultipleObjectTypes(
+            baseUrl,
+            () => ({
+              data: [
+                {
+                  __primaryKey: "k1",
+                  __apiName: "ComplexImplementationObject",
+                  id: "k1",
+                  localValue: "hello",
+                  nestedStruct: { label: "nested-label", count: 7 },
+                  arrayValue: 6,
+                },
+              ],
+              ...wireMappings,
+              totalCount: "1",
+              propertySecurities: [],
+            }),
+          ),
+        );
+
+        const structSelection: ComplexImplementationInterface.PropertyKeys[] = [
+          "iStructField",
+        ];
+        const structWithAllBaseProperties = (
+          await client(ComplexImplementationInterface).fetchPage({
+            $select: structSelection,
+            $includeAllBaseObjectProperties: true,
+          })
+        ).data[0];
+        expect(() =>
+          // @ts-expect-error
+          structWithAllBaseProperties.$as(ComplexImplementationObject),
+        ).toThrowError("properties 'nestedStruct' were not fully loaded");
+
+        const structWithoutAllBaseProperties = (
+          await client(ComplexImplementationInterface).fetchPage({
+            $select: ["iStructField"],
+          })
+        ).data[0];
+        expect(() =>
+          // @ts-expect-error
+          structWithoutAllBaseProperties.$as(ComplexImplementationObject),
+        ).toThrowError("properties 'nestedStruct' were not fully loaded");
+
+        const reducedSelection: ComplexImplementationInterface.PropertyKeys[] =
+          ["iReduced"];
+        const reducedWithAllBaseProperties = (
+          await client(ComplexImplementationInterface).fetchPage({
+            $select: reducedSelection,
+            $includeAllBaseObjectProperties: true,
+          })
+        ).data[0];
+        expect(() =>
+          // @ts-expect-error
+          reducedWithAllBaseProperties.$as(ComplexImplementationObject),
+        ).toThrowError("properties 'arrayValue' were not fully loaded");
+
+        const localOnly = (
+          await client(ComplexImplementationInterface).fetchPage({
+            $select: ["iLocal"],
+          })
+        ).data[0];
+        expect(
+          // @ts-expect-error
+          localOnly.$as(ComplexImplementationObject).localValue,
+        ).toEqual("hello");
+      })();
+    });
+
+    it("allows $as back to the OT for an interface without reduced properties only with all base properties, then to any interface", async () => {
+      await apiServer.boundary(async () => {
+        apiServer.use(
+          MockOntologiesV2.OntologyObjectSets.loadMultipleObjectTypes(
+            baseUrl,
+            () => ({
+              data: [
+                {
+                  __primaryKey: "k1",
+                  __apiName: "ComplexImplementationObject",
+                  id: "k1",
+                  localValue: "hello",
+                  nestedStruct: { label: "nested-label", count: 7 },
+                },
+              ],
+              ...wireMappings,
+              totalCount: "1",
+              propertySecurities: [],
+            }),
+          ),
+        );
+
+        const withoutAllBaseProperties = (
+          await client(StructImplementationInterface).fetchPage()
+        ).data[0];
+        expect(() =>
+          // @ts-expect-error
+          withoutAllBaseProperties.$as(ComplexImplementationObject),
+        ).toThrowError("properties 'nestedStruct' were not fully loaded");
+
+        const withAllBaseProperties = (
+          await client(StructImplementationInterface).fetchPage({
+            $includeAllBaseObjectProperties: true,
+          })
+        ).data[0];
+        // @ts-expect-error
+        const asObject = withAllBaseProperties.$as(ComplexImplementationObject);
+        expect(asObject.nestedStruct).toEqual({
+          label: "nested-label",
+          count: 7,
+        });
+
+        expect(asObject.$as(StructImplementationInterface)).toMatchObject({
+          sLocal: "hello",
+          sStructField: "nested-label",
+        });
+        expect(asObject.$as(ComplexImplementationInterface)).toMatchObject({
+          iLocal: "hello",
+          iStructField: "nested-label",
+        });
       })();
     });
 

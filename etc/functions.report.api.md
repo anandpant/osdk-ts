@@ -14,6 +14,7 @@ import { Geometry } from 'geojson';
 import { GeometryCollection } from 'geojson';
 import type { GroupId as GroupId_2 } from '@osdk/foundry.core';
 import type { InterfaceDefinition } from '@osdk/client';
+import type { InterfaceMetadata } from '@osdk/client';
 import type * as InternalAliases from '@osdk/aliases/internal';
 import { LineString } from 'geojson';
 import type { Media } from '@osdk/client';
@@ -69,12 +70,12 @@ export { Attachment }
 
 // @public (undocumented)
 export type Byte<T extends number = number> = T & {
-    	__byteBrand?: void
+    	__byteBrand?: void;
 };
 
 // @public (undocumented)
 export type ClassificationMarking<T extends string = string> = T & {
-    	__markingBrand?: "classification"
+    	__markingBrand?: "classification";
 };
 
 // Warning: (ae-forgotten-export) The symbol "AnyEdit" needs to be exported by the entry point index.d.ts
@@ -90,12 +91,12 @@ type Dataset = InternalAliases.Dataset;
 
 // @public (undocumented)
 export type DateISOString<T extends string = string> = T & {
-    	__dateBrand?: void
+    	__dateBrand?: void;
 };
 
 // @public (undocumented)
 export type Double<T extends number = number> = T & {
-    	__doubleBrand?: void
+    	__doubleBrand?: void;
 };
 
 // @public (undocumented)
@@ -111,24 +112,16 @@ export interface EditBatch<X extends AnyEdit = never> {
     delete: <OL extends DeletableObjectOrInterfaceLocators<X>>(obj: OL) => void;
     	// (undocumented)
     getEdits: () => X[];
-    	// Warning: (ae-forgotten-export) The symbol "AddLinkSources" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "AddLinkApiNames" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "AddLinkTargets" needs to be exported by the entry point index.d.ts
+    	// Warning: (ae-forgotten-export) The symbol "AddLinkArgs" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "AddInterfaceLinkArgs" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
-    link: <
-    		SOL extends AddLinkSources<X>,
-    		A extends AddLinkApiNames<X, SOL>
-    	>(source: SOL, apiName: A, target: AddLinkTargets<X, SOL, A>) => void;
-    	// Warning: (ae-forgotten-export) The symbol "RemoveLinkSources" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "RemoveLinkApiNames" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "RemoveLinkTargets" needs to be exported by the entry point index.d.ts
+    link: (...args: AddLinkArgs<X> | AddInterfaceLinkArgs<X>) => void;
+    	// Warning: (ae-forgotten-export) The symbol "RemoveLinkArgs" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "RemoveInterfaceLinkArgs" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
-    unlink: <
-    		SOL extends RemoveLinkSources<X>,
-    		A extends RemoveLinkApiNames<X, SOL>
-    	>(source: SOL, apiName: A, target: RemoveLinkTargets<X, SOL, A>) => void;
+    unlink: (...args: RemoveLinkArgs<X> | RemoveInterfaceLinkArgs<X>) => void;
     	// Warning: (ae-forgotten-export) The symbol "UpdatableObjectOrInterfaceLocators" needs to be exported by the entry point index.d.ts
     // Warning: (ae-forgotten-export) The symbol "UpdatableObjectOrInterfaceLocatorProperties" needs to be exported by the entry point index.d.ts
     //
@@ -144,6 +137,14 @@ export namespace Edits {
     //
     // (undocumented)
     export type Interface<S extends InterfaceDefinition> = CreateObjectForInterface<S> | UpdateObjectForInterface<S> | DeleteObjectForInterface<S>;
+    	// Warning: (ae-forgotten-export) The symbol "AddInterfaceLink" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "RemoveInterfaceLink" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    export type InterfaceLink<
+    		S extends InterfaceDefinition,
+    		L extends keyof CompileTimeMetadata<S>["links"]
+    	> = { [K in L]: AddInterfaceLink<S, K> | RemoveInterfaceLink<S, K> }[L];
     	// Warning: (ae-forgotten-export) The symbol "AddLink" needs to be exported by the entry point index.d.ts
     // Warning: (ae-forgotten-export) The symbol "RemoveLink" needs to be exported by the entry point index.d.ts
     //
@@ -172,7 +173,7 @@ export interface EmailNotification {
 
 // @public (undocumented)
 export type Float<T extends number = number> = T & {
-    	__floatBrand?: void
+    	__floatBrand?: void;
 };
 
 // @public (undocumented)
@@ -180,8 +181,6 @@ export interface FunctionConfig {
     	// (undocumented)
     apiName?: string;
     	// Warning: (ae-forgotten-export) The symbol "Scope" needs to be exported by the entry point index.d.ts
-    //
-    // (undocumented)
     scope?: Scope;
     	// (undocumented)
     sources?: string[];
@@ -193,24 +192,24 @@ export { GeometryCollection }
 
 // @public (undocumented)
 export type GroupId = GroupId_2 & {
-    	__groupIdBrand?: void
+    	__groupIdBrand?: void;
 };
 
 // @public (undocumented)
 export type Integer<T extends number = number> = T & {
-    	__integerBrand?: void
+    	__integerBrand?: void;
 };
 
 export { LineString }
 
 // @public (undocumented)
 export type Long<T extends string = string> = T & {
-    	__longBrand?: void
+    	__longBrand?: void;
 };
 
 // @public (undocumented)
 export type MandatoryMarking<T extends string = string> = T & {
-    	__markingBrand?: "mandatory"
+    	__markingBrand?: "mandatory";
 };
 
 export { MediaReference }
@@ -273,11 +272,11 @@ export { Polygon }
 
 // @public (undocumented)
 export type Principal = {
-    	type: "user"
-    	id: string
+    	type: "user";
+    	id: string;
 } | {
-    	type: "group"
-    	id: string
+    	type: "group";
+    	id: string;
 };
 
 export { Range_2 as Range }
@@ -292,7 +291,7 @@ export interface RidLinkTarget {
 
 // @public (undocumented)
 export type Short<T extends number = number> = T & {
-    	_shortBrand?: void
+    	_shortBrand?: void;
 };
 
 // @public (undocumented)
@@ -305,7 +304,7 @@ export { ThreeDimensionalAggregation }
 
 // @public (undocumented)
 export type TimestampISOString<T extends string = string> = T & {
-    	__timestampBrand?: void
+    	__timestampBrand?: void;
 };
 
 export { TwoDimensionalAggregation }
@@ -328,7 +327,7 @@ export class UserFacingError extends Error {
 
 // @public (undocumented)
 export type UserId = UserId_2 & {
-    	__userIdBrand?: void
+    	__userIdBrand?: void;
 };
 
 // (No @packageDocumentation comment for this package)
